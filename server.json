@@ -1,0 +1,31 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.repoforai/mcp",
+  "title": "RepoForAI",
+  "description": "Live open-source AI GitHub trends, health scores, SPDX license checks, and .md briefings.",
+  "version": "1.0.0",
+  "websiteUrl": "https://repoforai.com/developers",
+  "icons": [
+    {
+      "src": "https://repoforai.com/favicon-96.png",
+      "mimeType": "image/png",
+      "sizes": ["96x96"]
+    },
+    {
+      "src": "https://repoforai.com/apple-touch-icon.png",
+      "mimeType": "image/png",
+      "sizes": ["180x180"]
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/repoforai/repoforai-mcp",
+    "source": "github",
+    "id": "1483256517"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://repoforai.com/mcp"
+    }
+  ]
+}
