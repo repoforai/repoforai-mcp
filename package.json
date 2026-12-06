@@ -1,0 +1,54 @@
+{
+  "name": "repoforai-mcp",
+  "version": "1.0.0",
+  "description": "Zero-API-key MCP server for live open-source AI GitHub star velocity, 0-100 Engineering Health Scores, SPDX commercial license verdicts, repo comparisons, and .md architecture briefings.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "repoforai-mcp": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "server.json"
+  ],
+  "scripts": {
+    "build": "tsc && node -e \"import('node:fs').then(fs => fs.chmodSync('dist/index.js', 0o755))\"",
+    "prepare": "npm run build",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "github",
+    "open-source",
+    "ai",
+    "spdx",
+    "repoforai"
+  ],
+  "author": "RepoForAI <support@repoforai.com>",
+  "license": "MIT",
+  "homepage": "https://repoforai.com/developers",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/repoforai/repoforai-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/repoforai/repoforai-mcp/issues"
+  },
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}

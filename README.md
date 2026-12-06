@@ -1,15 +1,15 @@
 # RepoForAI MCP Server
 
-**Zero-API-key Remote MCP Server (`Streamable HTTP`) for live open-source AI GitHub intelligence.**
+**Zero-API-key MCP Server (`Streamable HTTP` + local `stdio` bridge) for live open-source AI GitHub intelligence.**
 
-Give Claude Code, Codex, Cursor, Windsurf, or VS Code real-time 24h/7d GitHub star velocity, deterministic 0–100 Engineering Health Scores, SPDX commercial license verdicts (`MIT`/`Apache-2.0` vs `AGPL`/copyleft), head-to-head repository comparisons, open-source alternatives to proprietary AI tools, and clean `.md` architecture briefings in one call.
+Give Claude Code, Codex, Cursor, Windsurf, Claude Desktop, or VS Code real-time 24h/7d GitHub star velocity, deterministic 0–100 Engineering Health Scores, SPDX commercial license verdicts (`MIT`/`Apache-2.0` vs `AGPL`/copyleft), head-to-head repository comparisons, open-source alternatives to proprietary AI tools, and clean `.md` architecture briefings in one call.
 
-- **Endpoint:** `https://repoforai.com/mcp`
-- **Transport:** Streamable HTTP (`POST`, JSON-RPC 2.0, MCP `2025-03-26`)
+- **Hosted Remote Endpoint:** `https://repoforai.com/mcp` (Streamable HTTP, JSON-RPC 2.0, MCP `2025-03-26`)
+- **Local Stdio Bridge (`npx`):** `npx -y github:repoforai/repoforai-mcp` (TypeScript, `@modelcontextprotocol/sdk`, MIT)
 - **Authentication:** None required (free, public, strictly read-only)
 - **Official MCP Registry:** `com.repoforai/mcp`
 - **Glama Connector:** [glama.ai/mcp/connectors/com.repoforai/mcp](https://glama.ai/mcp/connectors/com.repoforai/mcp)
-- **Docs & Developer Portal:** [repoforai.com/developers](https://repoforai.com/developers)
+- **Docs & Developer Portal:** [repoforai.com/developers](https://repoforai.com/developers) (EN / 简体中文)
 
 ### Why use RepoForAI MCP instead of raw GitHub search?
 
@@ -64,6 +64,33 @@ url = "https://repoforai.com/mcp"
   }
 }
 ```
+
+### Claude Desktop / Stdio-Only Clients (`npx`)
+
+For MCP clients that require a local `stdio` command, run the open-source TypeScript MCP server in this repository (built with `@modelcontextprotocol/sdk`):
+
+```json
+{
+  "mcpServers": {
+    "repoforai": {
+      "command": "npx",
+      "args": ["-y", "github:repoforai/repoforai-mcp"]
+    }
+  }
+}
+```
+
+Or build and run locally from source (Node.js 18.18+):
+
+```bash
+git clone https://github.com/repoforai/repoforai-mcp.git
+cd repoforai-mcp
+npm install
+npm test
+npm start
+```
+
+Optional environment variables: `REPOFORAI_MCP_URL` (default `https://repoforai.com/mcp`) and `REPOFORAI_MCP_TIMEOUT_MS` (default `15000`).
 
 ### Verify with `curl`
 
