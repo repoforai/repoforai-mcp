@@ -1,5 +1,7 @@
 # RepoForAI MCP Server
 
+[![RepoForAI MCP Server on AI Agents Listing](https://aiagentslisting.com/repoforai-mcp-server/badge.svg?claim=75e5a2a5316da40a6868c71ded6947d1)](https://aiagentslisting.com/mcp/repoforai-mcp-server)
+
 **Zero-API-key MCP Server (`Streamable HTTP` + local `stdio` bridge) for live open-source AI GitHub intelligence.**
 
 Give Claude Code, Codex, Cursor, Windsurf, Claude Desktop, or VS Code real-time 24h/7d GitHub star velocity, deterministic 0–100 Engineering Health Scores, SPDX commercial license verdicts (`MIT`/`Apache-2.0` vs `AGPL`/copyleft), head-to-head repository comparisons, open-source alternatives to proprietary AI tools, and clean `.md` architecture briefings in one call.
