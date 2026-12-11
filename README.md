@@ -122,7 +122,7 @@ Every score is computed locally with open, reproducible rules in [`src/health.ts
 | :--- | ---: | :--- |
 | **Maintenance Freshness** | `0–35` | Days since last push (`<=14d`: 35, `<=30d`: 31, `<=60d`: 26, `<=90d`: 20, `<=180d`: 12, `<=365d`: 6, `>365d`: 2). Archived or disabled repos score `0/35`. |
 | **Fork Adoption** | `0–25` | Logarithmic fork scale (`0–16`) plus fork-to-star engagement bonus (`1–9`). |
-| **Release Cadence** | `0–20` | Presence and recency of published GitHub releases plus 90-day release cadence bonus. |
+| **Release Cadence** | `0–20` | Published GitHub release recency (`<=45d`: 20, `<=120d`: 17, `<=240d`: 14, `>240d`: 11; release without timestamp: 13). With no published releases, active rolling-main pushes (`<=14d`, non-archived) earn `11` (baseline `6`); `>=3` releases in 90d are logged as an engineering note. |
 | **Commercial License Clarity** | `0–20` | Permissive OSI (`MIT`, `Apache-2.0`, `BSD`, `ISC`, `0BSD`, `Unlicense`, `CC0-1.0`): `20`; Weak Copyleft (`MPL-2.0`, `LGPL`, `EPL-2.0`): `15`; Strong / Network Copyleft (`GPL`, `AGPL`): `11`; Source-Available / Non-Commercial (`BSL-1.1`, `SSPL`, `Elastic-2.0`, `Llama`, `CC-BY-NC`, `FSL`) or Unknown: `6`. |
 
 **Grade Cutoffs:** `A+` (`>= 88`) · `A` (`>= 76`) · `B` (`>= 60`) · `C` (`>= 45`) · `D` (`< 45`).

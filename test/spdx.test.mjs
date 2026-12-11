@@ -131,6 +131,13 @@ test("auditSpdxLicense evaluates OR vs AND compound expressions and operator pre
   assert.equal(cargoSlash.score, 20);
   assert.equal(cargoSlash.dualOrComponentScoped, true);
 
+  const threeWaySlash = auditSpdxLicense({ spdxId: "MIT/Apache-2.0/BSD-3-Clause" });
+  assert.equal(threeWaySlash.category, "permissive");
+  assert.equal(threeWaySlash.commercialFriendly, true);
+  assert.equal(threeWaySlash.score, 20);
+  assert.equal(threeWaySlash.dualOrComponentScoped, true);
+  assert.deepEqual(threeWaySlash.detectedIds, ["MIT", "Apache-2.0", "BSD-3-Clause"]);
+
   const andCopyleft = auditSpdxLicense({ spdxId: "Apache-2.0 AND AGPL-3.0" });
   assert.equal(andCopyleft.category, "copyleft");
   assert.equal(andCopyleft.commercialFriendly, false);
@@ -248,10 +255,14 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
   assert.equal(isc.category, "permissive");
 
   const apacheText = auditSpdxLicense({
-    licenseText: "Apache License\nVersion 2.0, January 2004\nhttp://www.apache.org/licenses/LICENSE-2.0",
+    licenseText:
+      "Apache License\nVersion 2.0, January 2004\nhttp://www.apache.org/licenses/LICENSE-2.0\nYou may add Your own copyright statement and may provide additional or different license terms and conditions for use; in no event shall any Contributor be liable for commercial damages.",
   });
   assert.equal(apacheText.spdxId, "Apache-2.0");
   assert.equal(apacheText.category, "permissive");
+  assert.equal(apacheText.commercialFriendly, true);
+  assert.equal(apacheText.dualOrComponentScoped, false);
+  assert.equal(apacheText.warnings.length, 0);
 
   const bsd2Text = auditSpdxLicense({
     licenseText:
@@ -311,10 +322,12 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
   assert.equal(gpl2Text.category, "copyleft");
 
   const gpl3Text = auditSpdxLicense({
-    licenseText: "GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007",
+    licenseText:
+      "GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\nNothing else grants you permission to propagate or modify any covered work. These actions infringe copyright if you do not accept this License, except for carrying out permissions explicitly granted herein.",
   });
   assert.equal(gpl3Text.spdxId, "GPL-3.0");
   assert.equal(gpl3Text.category, "copyleft");
+  assert.equal(gpl3Text.dualOrComponentScoped, false);
 });
 
 test("auditSpdxLicense catches component-scoped AGPL & mismatch traps behind permissive SPDX", () => {
@@ -349,6 +362,27 @@ test("auditSpdxLicense catches component-scoped AGPL & mismatch traps behind per
   assert.equal(customThresholdTrap.commercialFriendly, false);
   assert.equal(customThresholdTrap.score, 6);
   assert.equal(customThresholdTrap.dualOrComponentScoped, true);
+
+  // Real-world modified Apache-2.0 trap (Dify-style multi-tenant & commercial license conditions behind NOASSERTION)
+  const modifiedApacheTrap = auditSpdxLicense({
+    spdxId: "NOASSERTION",
+    licenseText: `Dify Open Source License
+
+Dify is licensed under a modified version of the Apache License 2.0, with the following additional conditions:
+http://www.apache.org/licenses/LICENSE-2.0
+
+Should the conditions below be met, a commercial license must be obtained from the producer:
+a. Multi-tenant service: Without explicit authorization, you may not use the Dify source code to operate a multi-tenant environment.
+b. Logo and copyright information: In the process of using Dify's front-end, you may not remove or alter the logo or copyright information.`,
+  });
+  assert.equal(modifiedApacheTrap.spdxId, "Apache-2.0 (Modified)");
+  assert.equal(modifiedApacheTrap.category, "source_available");
+  assert.equal(modifiedApacheTrap.commercialFriendly, false);
+  assert.equal(modifiedApacheTrap.score, 6);
+  assert.equal(modifiedApacheTrap.dualOrComponentScoped, true);
+  assert.ok(modifiedApacheTrap.detectedIds.includes("Apache-2.0"));
+  assert.match(modifiedApacheTrap.warnings.join(" "), /NOASSERTION/i);
+  assert.match(modifiedApacheTrap.warnings.join(" "), /commercial license|multi-tenant/i);
 });
 
 test("formatLicenseAuditMarkdown renders readable structured markdown", () => {

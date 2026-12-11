@@ -807,8 +807,8 @@ function tokenizeSpdxExpression(raw: string): Token[] {
   let normalized = raw.trim();
   if (!/https?:\/\//i.test(normalized) && !/^SEE\s+LICEN[CS]E\s+IN\b/i.test(normalized)) {
     normalized = normalized.replace(
-      /([A-Za-z0-9.+_-]+)\s*\/\s*([A-Za-z0-9.+_-]+)/g,
-      "$1 OR $2"
+      /(?<=[A-Za-z0-9.+_-])\s*\/\s*(?=[A-Za-z0-9.+_-])/g,
+      " OR "
     );
   }
 
@@ -1176,7 +1176,7 @@ interface TextDetectionResult {
 }
 
 const COMPONENT_SCOPING_RE =
-  /\b(?:studio(?:\s+ui)?|enterprise(?:\/|\s+(?:edition|folder|directory|module|features?))?|component[- ]scoped|subdirector(?:y|ies)|optional\s+components?|except\s+(?:for|as\s+noted)|separate\s+(?:commercial\s+)?license|dual[- ]licens(?:e|ed|ing)|under\s+the\s+following\s+licenses|core\s+(?:package|library|code)\s+is)\b/i;
+  /\b(?:studio(?:\s+ui)?|enterprise(?:\/|\s+(?:edition|folder|directory|module|features?))?|component[- ]scoped|subdirector(?:y|ies)|optional\s+components?|except\s+(?:as\s+noted(?:\s+(?:below|in))?|for\s+(?:the\s+)?(?:following|files|directories|modules|components|enterprise|studio|third[- ]party|models?|weights?))|separate\s+(?:commercial\s+)?license|dual[- ]licens(?:e|ed|ing)|under\s+the\s+following\s+licenses|core\s+(?:package|library|code)\s+is)\b/i;
 
 const COMMERCIAL_RESTRICTION_PATTERNS: Array<{ re: RegExp; note: string }> = [
   {
@@ -1184,16 +1184,24 @@ const COMMERCIAL_RESTRICTION_PATTERNS: Array<{ re: RegExp; note: string }> = [
     note: "License text contains a non-commercial usage restriction.",
   },
   {
-    re: /\b(?:require|obtain|need)s?\s+a\s+separate\s+commercial\s+license\b|\bcommercial\s+license\s+(?:is\s+)?required\b/i,
+    re: /\b(?:require|obtain|need)s?\s+a\s+(?:separate\s+)?commercial\s+license\b|\bcommercial\s+license\s+(?:is\s+required|must\s+be\s+obtained)\b|\bcontact\s+[^.\n]{0,60}\bfor\s+a\s+commercial\s+license\b/i,
     note: "License text states that a separate commercial license is required for certain uses or editions.",
   },
   {
-    re: /\b\d+\s*(?:million|m)\s+monthly\s+active\s+users\b|\bmonthly\s+revenue\s+exceed(?:ing|s)?\b/i,
+    re: /\b\d+\s*(?:million|m|k)\s+monthly\s+active\s+users\b|\b(?:monthly|annual)\s+revenue\s+exceed(?:ing|s)?\b/i,
     note: "License text includes an MAU or revenue commercial threshold requiring a separate license.",
   },
   {
-    re: /\bmay\s+not\s+(?:provide|offer)\s+(?:the\s+)?software\s+(?:to\s+third\s+parties\s+)?as\s+a\s+(?:hosted|managed)\s+service\b/i,
-    note: "License text restricts offering the software as a hosted or managed service.",
+    re: /\bmay\s+not\s+(?:use\s+[^.\n]{0,60}\bto\s+)?(?:provide|offer|operate)\s+[^.\n]{0,60}\b(?:(?:hosted|managed)\s+service|multi[- ]tenant(?:\s+(?:service|environment|saas))?)\b|\bprohibit(?:s|ed)?\s+[^.\n]{0,40}\bmulti[- ]tenant\b/i,
+    note: "License text restricts offering the software as a hosted, managed, or multi-tenant service.",
+  },
+  {
+    re: /\bmodified\s+version\s+of\s+(?:the\s+)?(?:apache|mit|bsd)[^.\n]{0,100}\badditional\s+(?:conditions?|terms?|restrictions?)\b|\bbased\s+on\s+(?:the\s+)?(?:apache|mit|bsd)[^.\n]{0,100}\badditional\s+(?:commercial\s+)?(?:conditions?|restrictions?)\b/i,
+    note: "License text declares a modified permissive license with additional non-OSI conditions.",
+  },
+  {
+    re: /\bmay\s+not\s+(?:remove|alter|modify|obscure)\s+[^.\n]{0,60}\b(?:logo|branding|powered\s+by)\b/i,
+    note: "License text adds branding/logo preservation restrictions beyond standard OSI permissive licenses.",
   },
 ];
 
@@ -1522,6 +1530,7 @@ function buildResultFromTextOnly(
     const single = evalSingleNode(detectedIds[0]);
     const warnings = [...single.warnings];
     const obligations = [...single.obligations];
+    let spdxId: string | null = single.chosenId;
     let category = single.category;
     let score = single.score;
     let commercialFriendly = single.commercialFriendly;
@@ -1529,10 +1538,25 @@ function buildResultFromTextOnly(
     let summary = single.summary;
     let dualOrComponentScoped = hasComponentScopingCue;
 
+    // Trap: permissive license text with additional commercial restrictions / enterprise carve-out
+    if (category === "permissive" && hasCommercialRestrictionClause) {
+      spdxId = single.chosenId ? `${single.chosenId} (Modified)` : null;
+      category = "source_available";
+      score = CATEGORY_SCORE.source_available;
+      commercialFriendly = false;
+      dualOrComponentScoped = true;
+      verdict = `${single.chosenId} (Modified) · Source-Available / Commercial Restrictions`;
+      summary = `License text references ${single.chosenId} but also contains additional commercial, multi-tenant, or edition restrictions. Do not treat this as standard permissive ${single.chosenId}.`;
+      obligations.push(
+        "Review all additional conditions, multi-tenant restrictions, and commercial licensing thresholds in the LICENSE file."
+      );
+      warnings.push(...commercialRestrictionNotes);
+    }
+
     if (originalDeclaredSpdx && isUnassertedSpdx(originalDeclaredSpdx)) {
       if (category !== "permissive") {
         warnings.unshift(
-          `Declared SPDX was "${originalDeclaredSpdx}", but license text matches ${single.chosenId} (${category.replace("_", " ")}).`
+          `Declared SPDX was "${originalDeclaredSpdx}", but license text matches ${spdxId ?? single.chosenId} (${category.replace("_", " ")}).`
         );
       } else {
         obligations.push(
@@ -1541,19 +1565,8 @@ function buildResultFromTextOnly(
       }
     }
 
-    // Trap: permissive license text with additional commercial restrictions / enterprise carve-out
-    if (category === "permissive" && hasCommercialRestrictionClause) {
-      category = "source_available";
-      score = CATEGORY_SCORE.source_available;
-      commercialFriendly = false;
-      dualOrComponentScoped = true;
-      verdict = `${single.chosenId} + Custom Commercial Restrictions · Source-Available Warning`;
-      summary = `License text references ${single.chosenId} but also contains additional commercial or edition restrictions. Do not assume unrestricted permissive terms apply to the entire project.`;
-      warnings.push(...commercialRestrictionNotes);
-    }
-
     return {
-      spdxId: single.chosenId,
+      spdxId,
       detectedIds: single.detectedIds,
       category,
       commercialFriendly,
@@ -1758,13 +1771,13 @@ export function auditSpdxLicense(input: {
     textDetection.hasCommercialRestrictionClause
   ) {
     return {
-      spdxId: normalizedSpdxId,
+      spdxId: `${normalizedSpdxId} (Modified)`,
       detectedIds: dedupe([...spdxEval.detectedIds, ...textIds]),
       category: "source_available",
       commercialFriendly: false,
       score: CATEGORY_SCORE.source_available,
-      verdict: `${normalizedSpdxId} + Commercial Restriction Clause · Verify License`,
-      summary: `Declared "${rawSpdx}", but the license text contains additional commercial or non-commercial restrictions that go beyond standard ${normalizedSpdxId} terms.`,
+      verdict: `${normalizedSpdxId} (Modified) · Source-Available / Commercial Restrictions`,
+      summary: `Declared "${rawSpdx}", but the license text contains additional commercial, multi-tenant, or non-commercial restrictions that go beyond standard ${normalizedSpdxId} terms.`,
       obligations: dedupe([
         ...spdxEval.obligations,
         "Inspect the full LICENSE text for custom commercial thresholds, enterprise carve-outs, or non-commercial clauses.",
