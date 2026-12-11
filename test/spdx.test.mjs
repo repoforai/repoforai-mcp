@@ -159,6 +159,38 @@ test("auditSpdxLicense evaluates OR vs AND compound expressions and operator pre
   assert.equal(nestedSourceAvail.dualOrComponentScoped, true);
 });
 
+test("auditSpdxLicense safely handles deeply nested parentheses and pathological expressions without stack overflow", () => {
+  const deepParens = `${"(".repeat(5000)}MIT${")".repeat(5000)}`;
+  const deepRes = auditSpdxLicense({ spdxId: deepParens });
+  assert.equal(deepRes.category, "unknown");
+  assert.equal(deepRes.commercialFriendly, false);
+  assert.equal(deepRes.score, 6);
+  assert.equal(deepRes.spdxId, null);
+  assert.match(deepRes.warnings.join(" "), /parser limits|nesting depth/i);
+
+  const moderateOverDepth = `${"(".repeat(65)}MIT${")".repeat(65)}`;
+  const overDepthRes = auditSpdxLicense({ spdxId: moderateOverDepth });
+  assert.equal(overDepthRes.category, "unknown");
+  assert.equal(overDepthRes.score, 6);
+
+  const atDepthLimit = `${"(".repeat(64)}MIT${")".repeat(64)}`;
+  const atLimitRes = auditSpdxLicense({ spdxId: atDepthLimit });
+  assert.equal(atLimitRes.category, "permissive");
+  assert.equal(atLimitRes.score, 20);
+
+  const longFlatOr = `${"MIT OR ".repeat(500)}Apache-2.0`;
+  const flatRes = auditSpdxLicense({ spdxId: longFlatOr });
+  assert.equal(flatRes.category, "unknown");
+  assert.equal(flatRes.score, 6);
+  assert.match(flatRes.warnings.join(" "), /parser limits/i);
+
+  const hostileHeader = auditSpdxLicense({
+    licenseText: `SPDX-License-Identifier: ${"(".repeat(5000)}MIT${")".repeat(5000)}\nMIT License`,
+  });
+  assert.equal(hostileHeader.category, "permissive");
+  assert.equal(hostileHeader.spdxId, "MIT");
+});
+
 test("auditSpdxLicense detects licenses from raw LICENSE text without false dual-license hits", () => {
   const mitText = `MIT License
 

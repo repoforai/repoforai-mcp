@@ -41,8 +41,13 @@ function escapeTableCell(value: string): string {
   return value.replace(/\r?\n/g, " ").replace(/\|/g, "\\|").trim();
 }
 
+function sanitizeNonNegativeNumber(value: unknown): number {
+  const n = Number(value ?? 0);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 function formatNumber(n: number): string {
-  return Math.max(0, Math.floor(Number.isFinite(n) ? n : 0)).toLocaleString("en-US");
+  return Math.floor(sanitizeNonNegativeNumber(n)).toLocaleString("en-US");
 }
 
 function formatDateShort(iso?: string | null): string {
@@ -53,8 +58,21 @@ function formatDateShort(iso?: string | null): string {
 }
 
 function formatForkRatio(stars: number, forks: number): string {
-  if (stars <= 0) return "0.0%";
-  return `${((forks / stars) * 100).toFixed(1)}%`;
+  const safeStars = sanitizeNonNegativeNumber(stars);
+  const safeForks = sanitizeNonNegativeNumber(forks);
+  if (safeStars <= 0) return "0.0%";
+  return `${((safeForks / safeStars) * 100).toFixed(1)}%`;
+}
+
+function resolveDisplaySpdx(
+  health: HealthScoreResult,
+  telemetry: GitHubRepoTelemetry
+): string {
+  const fromLicense = health.license.spdxId?.trim();
+  if (fromLicense) return fromLicense;
+  const fromTelemetry = telemetry.spdxId?.trim();
+  if (fromTelemetry) return fromTelemetry;
+  return "Unknown";
 }
 
 function formatCategoryLabel(category: LicenseAuditResult["category"]): string {
@@ -125,8 +143,8 @@ export function computeEngineeringHealth(
   }
 
   // 2. Developer Adoption & Fork Engagement (0-25)
-  const stars = Math.max(0, Number(telemetry.stars ?? 0) || 0);
-  const forks = Math.max(0, Number(telemetry.forks ?? 0) || 0);
+  const stars = sanitizeNonNegativeNumber(telemetry.stars);
+  const forks = sanitizeNonNegativeNumber(telemetry.forks);
   const forkScale = Math.min(16, Math.round(Math.log10(forks + 1) * 4.5));
   const forkRatio = stars > 0 ? forks / stars : 0;
   const ratioBonus =
@@ -144,6 +162,7 @@ export function computeEngineeringHealth(
   // 3. Release Cadence / Discipline (0-20)
   const cleanReleaseTag = (telemetry.latestReleaseTag ?? "").trim() || null;
   const cleanReleaseAt = (telemetry.latestReleaseAt ?? "").trim() || null;
+  const releaseCount90d = Math.floor(sanitizeNonNegativeNumber(telemetry.releaseCount90d));
   let releaseCadence = 6;
   if (cleanReleaseTag) {
     releaseCadence = 13;
@@ -157,9 +176,9 @@ export function computeEngineeringHealth(
         else releaseCadence = 11;
       }
     }
-    if (telemetry.releaseCount90d >= 3) {
+    if (releaseCount90d >= 3) {
       notes.push(
-        `Active release cadence: ${telemetry.releaseCount90d} published releases in the last 90 days.`
+        `Active release cadence: ${releaseCount90d} published releases in the last 90 days.`
       );
     }
   } else if (!telemetry.archived && !telemetry.disabled && staleDays !== null && staleDays <= 14) {
@@ -237,7 +256,8 @@ export function formatRepoHealthMarkdown(
     `- **Stars / Forks:** ${formatNumber(telemetry.stars)} stars · ${formatNumber(telemetry.forks)} forks (${formatForkRatio(telemetry.stars, telemetry.forks)} fork/star ratio)`
   );
   lines.push(`- **Open Issues:** ${formatNumber(telemetry.openIssues)}`);
-  lines.push(`- **Primary Language:** ${telemetry.language ?? "Unspecified"}`);
+  const safeReleaseCount90d = Math.floor(sanitizeNonNegativeNumber(telemetry.releaseCount90d));
+  lines.push(`- **Primary Language:** ${telemetry.language?.trim() || "Unspecified"}`);
   if (telemetry.topics.length > 0) {
     lines.push(`- **Topics:** ${telemetry.topics.slice(0, 10).map((t) => `\`${t}\``).join(", ")}`);
   }
@@ -245,10 +265,10 @@ export function formatRepoHealthMarkdown(
   lines.push(`- **Last Push:** ${formatDateShort(telemetry.pushedAt)}`);
   lines.push(
     `- **Latest Release:** ${
-      telemetry.latestReleaseTag
-        ? `\`${telemetry.latestReleaseTag}\` (${formatDateShort(telemetry.latestReleaseAt)})${
-            telemetry.releaseCount90d > 0
-              ? ` · ${telemetry.releaseCount90d} release${telemetry.releaseCount90d === 1 ? "" : "s"} in last 90d`
+      telemetry.latestReleaseTag?.trim()
+        ? `\`${telemetry.latestReleaseTag.trim()}\` (${formatDateShort(telemetry.latestReleaseAt)})${
+            safeReleaseCount90d > 0
+              ? ` · ${safeReleaseCount90d} release${safeReleaseCount90d === 1 ? "" : "s"} in last 90d`
               : ""
           }`
         : "None published"
@@ -281,9 +301,10 @@ export function formatRepoHealthMarkdown(
         : "No GitHub Releases"
     )} |`
   );
+  const displaySpdx = resolveDisplaySpdx(health, telemetry);
   lines.push(
     `| Commercial License Clarity | ${health.components.commercialLicenseClarity.score} | ${health.components.commercialLicenseClarity.max} | ${escapeTableCell(
-      `${health.license.spdxId ?? telemetry.spdxId ?? "Unknown"} (${formatCategoryLabel(health.license.category)})`
+      `${displaySpdx} (${formatCategoryLabel(health.license.category)})`
     )} |`
   );
   lines.push(`| **Total** | **${health.value}** | **100** | **Grade ${health.grade}** |`);
@@ -291,7 +312,7 @@ export function formatRepoHealthMarkdown(
 
   lines.push("## Commercial License Audit");
   lines.push("");
-  lines.push(`- **Detected SPDX:** ${health.license.spdxId ?? telemetry.spdxId ?? "Unknown"}`);
+  lines.push(`- **Detected SPDX:** ${displaySpdx}`);
   if (health.license.detectedIds.length > 0) {
     lines.push(`- **Matched License IDs:** ${health.license.detectedIds.join(", ")}`);
   }
@@ -378,7 +399,7 @@ export function formatRepoComparisonMarkdown(
     `| Latest Release | ${escapeTableCell(a.telemetry.latestReleaseTag ? `${a.telemetry.latestReleaseTag} (${formatDateShort(a.telemetry.latestReleaseAt)})` : "None")} | ${escapeTableCell(b.telemetry.latestReleaseTag ? `${b.telemetry.latestReleaseTag} (${formatDateShort(b.telemetry.latestReleaseAt)})` : "None")} |`
   );
   lines.push(
-    `| SPDX License | ${escapeTableCell(a.health.license.spdxId ?? a.telemetry.spdxId ?? "Unknown")} | ${escapeTableCell(b.health.license.spdxId ?? b.telemetry.spdxId ?? "Unknown")} |`
+    `| SPDX License | ${escapeTableCell(resolveDisplaySpdx(a.health, a.telemetry))} | ${escapeTableCell(resolveDisplaySpdx(b.health, b.telemetry))} |`
   );
   lines.push(
     `| License Category | ${escapeTableCell(formatCategoryLabel(a.health.license.category))} | ${escapeTableCell(formatCategoryLabel(b.health.license.category))} |`
@@ -408,7 +429,7 @@ export function formatRepoComparisonMarkdown(
     const safe = a.health.license.commercialFriendly ? a : b;
     const caution = a.health.license.commercialFriendly ? b : a;
     lines.push(
-      `- **Commercial Licensing:** \`${safe.telemetry.fullName}\` is commercial-friendly (${safe.health.license.spdxId ?? "permissive"}), whereas \`${caution.telemetry.fullName}\` is flagged as **${formatCategoryLabel(caution.health.license.category)}** (${caution.health.license.verdict}).`
+      `- **Commercial Licensing:** \`${safe.telemetry.fullName}\` is commercial-friendly (${safe.health.license.spdxId?.trim() || "permissive"}), whereas \`${caution.telemetry.fullName}\` is flagged as **${formatCategoryLabel(caution.health.license.category)}** (${caution.health.license.verdict}).`
     );
   } else if (!a.health.license.commercialFriendly && !b.health.license.commercialFriendly) {
     lines.push(
@@ -470,9 +491,9 @@ export function formatSearchResultsMarkdown(
 
   items.forEach(({ telemetry, health }, idx) => {
     const repoLink = `[${escapeTableCell(telemetry.fullName)}](${telemetry.htmlUrl})`;
-    const licenseLabel = `${health.license.spdxId ?? telemetry.spdxId ?? "Unknown"} (${formatCategoryLabel(health.license.category)})`;
+    const licenseLabel = `${resolveDisplaySpdx(health, telemetry)} (${formatCategoryLabel(health.license.category)})`;
     lines.push(
-      `| ${idx + 1} | ${repoLink} | **${health.value}/100 (${health.grade})** | ${formatNumber(telemetry.stars)} | ${formatNumber(telemetry.forks)} | ${escapeTableCell(licenseLabel)} | ${health.license.commercialFriendly ? "Yes" : "No"} | ${escapeTableCell(telemetry.language ?? "-")} | ${formatDateShort(telemetry.pushedAt)} |`
+      `| ${idx + 1} | ${repoLink} | **${health.value}/100 (${health.grade})** | ${formatNumber(telemetry.stars)} | ${formatNumber(telemetry.forks)} | ${escapeTableCell(licenseLabel)} | ${health.license.commercialFriendly ? "Yes" : "No"} | ${escapeTableCell(telemetry.language?.trim() || "-")} | ${formatDateShort(telemetry.pushedAt)} |`
     );
   });
 

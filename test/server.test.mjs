@@ -208,6 +208,58 @@ test("Offline tools (audit_spdx_license & scan_local_dependencies) execute with 
   });
   assert.equal(badPath.isError, true);
 
+  // Oversized inputs are cleanly rejected by Zod max-length validation as structured isError responses
+  const oversizedSpdx = await client.callTool({
+    name: "audit_spdx_license",
+    arguments: { spdx_id: "(".repeat(600) + "MIT" + ")".repeat(600) },
+  });
+  assert.equal(oversizedSpdx.isError, true);
+  assert.match(oversizedSpdx.content[0]?.text ?? "", /1000/);
+
+  const oversizedPath = await client.callTool({
+    name: "scan_local_dependencies",
+    arguments: { project_path: "/" + "a".repeat(4100) },
+  });
+  assert.equal(oversizedPath.isError, true);
+  assert.match(oversizedPath.content[0]?.text ?? "", /4096/);
+
+  const oversizedRepo = await client.callTool({
+    name: "score_github_repo_health",
+    arguments: { repo: "a/".padEnd(1005, "b") },
+  });
+  assert.equal(oversizedRepo.isError, true);
+  assert.match(oversizedRepo.content[0]?.text ?? "", /1000/);
+
+  const oversizedCompare = await client.callTool({
+    name: "compare_github_repos",
+    arguments: { repo_a: "a/b", repo_b: "a/".padEnd(1005, "c") },
+  });
+  assert.equal(oversizedCompare.isError, true);
+  assert.match(oversizedCompare.content[0]?.text ?? "", /1000/);
+
+  const oversizedQuery = await client.callTool({
+    name: "search_github_ai_repos",
+    arguments: { query: "q".repeat(1005) },
+  });
+  assert.equal(oversizedQuery.isError, true);
+  assert.match(oversizedQuery.content[0]?.text ?? "", /1000/);
+
+  // Deeply nested parens within Zod limit hit the SPDX parser depth guard safely
+  const deepNested = await client.callTool({
+    name: "audit_spdx_license",
+    arguments: { spdx_id: "(".repeat(200) + "MIT" + ")".repeat(200) },
+  });
+  assert.equal(deepNested.isError, undefined);
+  assert.match(deepNested.content[0]?.text ?? "", /unknown/i);
+
+  // Verify the server remains healthy after schema rejections
+  const afterOversize = await client.callTool({
+    name: "audit_spdx_license",
+    arguments: { spdx_id: "MIT" },
+  });
+  assert.equal(afterOversize.isError, undefined);
+  assert.match(afterOversize.content[0]?.text ?? "", /Commercial-Friendly \(Permissive\):\*\* Yes/);
+
   await Promise.all([client.close(), server.close()]);
 });
 

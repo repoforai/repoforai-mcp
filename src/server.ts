@@ -76,6 +76,7 @@ export function createRepoForAIServer(options: RepoForAIServerOptions = {}): Mcp
           .string()
           .trim()
           .min(1)
+          .max(1000)
           .optional()
           .describe(
             'SPDX identifier or compound expression (e.g. "Apache-2.0", "MIT OR Apache-2.0", "Apache-2.0 AND AGPL-3.0", "NOASSERTION").'
@@ -129,6 +130,7 @@ export function createRepoForAIServer(options: RepoForAIServerOptions = {}): Mcp
         project_path: z
           .string()
           .min(1)
+          .max(4096)
           .describe("Absolute or relative path to the local project directory to inspect (read-only)."),
         include_dev_dependencies: z
           .boolean()
@@ -171,6 +173,7 @@ export function createRepoForAIServer(options: RepoForAIServerOptions = {}): Mcp
         repo: z
           .string()
           .min(1)
+          .max(1000)
           .describe(
             'GitHub repository slug ("owner/name") or URL ("https://github.com/owner/name"), e.g. "vllm-project/vllm".'
           ),
@@ -201,10 +204,12 @@ export function createRepoForAIServer(options: RepoForAIServerOptions = {}): Mcp
         repo_a: z
           .string()
           .min(1)
+          .max(1000)
           .describe('First GitHub repository ("owner/name" or https://github.com/owner/name).'),
         repo_b: z
           .string()
           .min(1)
+          .max(1000)
           .describe('Second GitHub repository ("owner/name" or https://github.com/owner/name).'),
       },
       annotations: {
@@ -243,11 +248,13 @@ export function createRepoForAIServer(options: RepoForAIServerOptions = {}): Mcp
         query: z
           .string()
           .min(1)
+          .max(1000)
           .describe('Search keywords or topic query (e.g. "mcp server", "llm inference", "rag").'),
         language: z
           .string()
           .trim()
           .min(1)
+          .max(100)
           .optional()
           .describe('Optional primary programming language filter (e.g. "TypeScript", "Python", "Rust").'),
         min_stars: z

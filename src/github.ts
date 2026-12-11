@@ -345,6 +345,92 @@ function buildGitHubHttpError(
   );
 }
 
+function isAbortError(err: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return true;
+  return err instanceof Error && (err.name === "AbortError" || /abort/i.test(err.message));
+}
+
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  onAbort?: () => void
+): Promise<T> {
+  if (signal.aborted) {
+    onAbort?.();
+    const err = new Error("The operation was aborted.");
+    err.name = "AbortError";
+    return Promise.reject(err);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const handleAbort = () => {
+      onAbort?.();
+      const err = new Error("The operation was aborted.");
+      err.name = "AbortError";
+      reject(err);
+    };
+    signal.addEventListener("abort", handleAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener("abort", handleAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener("abort", handleAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function readResponseTextWithAbort(
+  response: Response,
+  signal: AbortSignal
+): Promise<string> {
+  if (!response.body || typeof response.body.getReader !== "function") {
+    return raceWithAbort(response.text(), signal);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let result = "";
+
+  const handleAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+
+  if (signal.aborted) {
+    await reader.cancel().catch(() => {});
+    const err = new Error("The operation was aborted.");
+    err.name = "AbortError";
+    throw err;
+  }
+
+  signal.addEventListener("abort", handleAbort, { once: true });
+  try {
+    while (true) {
+      const { done, value } = await raceWithAbort(reader.read(), signal, handleAbort);
+      if (done) break;
+      if (value) {
+        result += decoder.decode(value, { stream: true });
+      }
+    }
+    result += decoder.decode();
+    return result;
+  } catch (err) {
+    if (signal.aborted) {
+      await reader.cancel().catch(() => {});
+    }
+    throw err;
+  } finally {
+    signal.removeEventListener("abort", handleAbort);
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore if stream is already closed or errored
+    }
+  }
+}
+
 async function fetchGitHubJson<T>(
   url: string,
   context: string,
@@ -359,43 +445,72 @@ async function fetchGitHubJson<T>(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
 
-  let response: Response;
   try {
-    response = await opts.fetchImpl(url, {
-      method: "GET",
-      headers: opts.headers,
-      signal: controller.signal,
-    });
-  } catch (err) {
-    if (opts.allowNotFoundOrError) {
-      return null;
+    let response: Response;
+    try {
+      response = await opts.fetchImpl(url, {
+        method: "GET",
+        headers: opts.headers,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (opts.allowNotFoundOrError) {
+        return null;
+      }
+      if (isAbortError(err, controller.signal)) {
+        throw new Error(`GitHub API request timed out after ${opts.timeoutMs}ms (${context}).`);
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(`GitHub API network error while fetching ${context}: ${detail}`);
     }
-    const isAbort =
-      err instanceof Error && (err.name === "AbortError" || /abort/i.test(err.message));
-    if (isAbort) {
-      throw new Error(`GitHub API request timed out after ${opts.timeoutMs}ms (${context}).`);
+
+    if (!response.ok) {
+      if (opts.allowNotFoundOrError) {
+        await response.body?.cancel().catch(() => {});
+        return null;
+      }
+      let bodyText = "";
+      try {
+        bodyText = await readResponseTextWithAbort(response, controller.signal);
+      } catch (err) {
+        if (isAbortError(err, controller.signal)) {
+          throw new Error(`GitHub API request timed out after ${opts.timeoutMs}ms (${context}).`);
+        }
+        bodyText = "";
+      }
+      throw buildGitHubHttpError(
+        response.status,
+        bodyText,
+        response.headers,
+        context,
+        opts.hasToken
+      );
     }
-    const detail = err instanceof Error ? err.message : String(err);
-    throw new Error(`GitHub API network error while fetching ${context}: ${detail}`);
+
+    let rawJsonText: string;
+    try {
+      rawJsonText = await readResponseTextWithAbort(response, controller.signal);
+    } catch (err) {
+      if (opts.allowNotFoundOrError) {
+        return null;
+      }
+      if (isAbortError(err, controller.signal)) {
+        throw new Error(`GitHub API request timed out after ${opts.timeoutMs}ms (${context}).`);
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(`GitHub API network error while reading ${context}: ${detail}`);
+    }
+
+    try {
+      return JSON.parse(rawJsonText) as T;
+    } catch {
+      if (opts.allowNotFoundOrError) {
+        return null;
+      }
+      throw new Error(`GitHub API returned malformed JSON for ${context}.`);
+    }
   } finally {
     clearTimeout(timer);
-  }
-
-  if (!response.ok) {
-    if (opts.allowNotFoundOrError) {
-      return null;
-    }
-    const bodyText = await response.text().catch(() => "");
-    throw buildGitHubHttpError(response.status, bodyText, response.headers, context, opts.hasToken);
-  }
-
-  try {
-    return (await response.json()) as T;
-  } catch {
-    if (opts.allowNotFoundOrError) {
-      return null;
-    }
-    throw new Error(`GitHub API returned malformed JSON for ${context}.`);
   }
 }
 
@@ -435,6 +550,11 @@ function normalizeSpdxId(raw?: string | null): string | null {
   return trimmed || null;
 }
 
+function sanitizeNonNegativeInt(raw: unknown): number {
+  const n = Number(raw ?? 0);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
 function mapRepoItemToTelemetry(
   repoData: GitHubRepoApiResponse,
   fallbackOwner: string,
@@ -460,9 +580,9 @@ function mapRepoItemToTelemetry(
         ? repoData.language.trim()
         : null,
     topics,
-    stars: Math.max(0, Number(repoData.stargazers_count ?? 0) || 0),
-    forks: Math.max(0, Number(repoData.forks_count ?? 0) || 0),
-    openIssues: Math.max(0, Number(repoData.open_issues_count ?? 0) || 0),
+    stars: sanitizeNonNegativeInt(repoData.stargazers_count),
+    forks: sanitizeNonNegativeInt(repoData.forks_count),
+    openIssues: sanitizeNonNegativeInt(repoData.open_issues_count),
     archived: Boolean(repoData.archived),
     disabled: Boolean(repoData.disabled),
     defaultBranch:

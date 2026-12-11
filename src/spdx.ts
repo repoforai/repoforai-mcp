@@ -849,19 +849,45 @@ function tokenizeSpdxExpression(raw: string): Token[] {
   return tokens;
 }
 
-function parseSpdxExpression(raw: string): ExprNode | null {
+const MAX_SPDX_EXPR_LENGTH = 2048;
+const MAX_SPDX_TOKENS = 256;
+const MAX_AST_NODES = 128;
+const MAX_PARSE_DEPTH = 64;
+const MAX_DISPLAY_ID_LENGTH = 160;
+
+function truncateDisplayId(raw: string): string {
+  return raw.length > MAX_DISPLAY_ID_LENGTH
+    ? `${raw.slice(0, MAX_DISPLAY_ID_LENGTH - 3)}...`
+    : raw;
+}
+
+interface ParsedSpdxExpression {
+  ast: ExprNode | null;
+  limitExceeded: boolean;
+}
+
+function parseSpdxExpression(raw: string): ParsedSpdxExpression {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  if (!trimmed) return { ast: null, limitExceeded: false };
+
+  if (trimmed.length > MAX_SPDX_EXPR_LENGTH) {
+    return { ast: null, limitExceeded: true };
+  }
 
   // If the whole string directly matches a multi-word license alias (e.g. "Business Source License 1.1")
   if (ALIAS_TO_CATALOG_KEY[trimmed.toUpperCase()]) {
-    return { type: "license", id: trimmed };
+    return { ast: { type: "license", id: trimmed }, limitExceeded: false };
   }
 
   const tokens = tokenizeSpdxExpression(trimmed);
-  if (tokens.length === 0) return null;
+  if (tokens.length === 0) return { ast: null, limitExceeded: false };
+  if (tokens.length > MAX_SPDX_TOKENS) {
+    return { ast: null, limitExceeded: true };
+  }
 
   let pos = 0;
+  let nodeCount = 0;
+  let limitExceeded = false;
 
   function peek(): Token | undefined {
     return tokens[pos];
@@ -871,36 +897,62 @@ function parseSpdxExpression(raw: string): ExprNode | null {
     return tokens[pos++];
   }
 
-  function parseOr(): ExprNode | null {
-    let left = parseAnd();
+  function parseOr(depth: number): ExprNode | null {
+    if (depth > MAX_PARSE_DEPTH) {
+      limitExceeded = true;
+      return null;
+    }
+    let left = parseAnd(depth);
     if (!left) return null;
     while (peek()?.kind === "or") {
       consume();
-      const right = parseAnd();
+      const right = parseAnd(depth);
       if (!right) return null;
+      nodeCount += 1;
+      if (nodeCount > MAX_AST_NODES) {
+        limitExceeded = true;
+        return null;
+      }
       left = { type: "or", left, right };
     }
     return left;
   }
 
-  function parseAnd(): ExprNode | null {
-    let left = parsePrimary();
+  function parseAnd(depth: number): ExprNode | null {
+    if (depth > MAX_PARSE_DEPTH) {
+      limitExceeded = true;
+      return null;
+    }
+    let left = parsePrimary(depth);
     if (!left) return null;
     while (peek()?.kind === "and") {
       consume();
-      const right = parsePrimary();
+      const right = parsePrimary(depth);
       if (!right) return null;
+      nodeCount += 1;
+      if (nodeCount > MAX_AST_NODES) {
+        limitExceeded = true;
+        return null;
+      }
       left = { type: "and", left, right };
     }
     return left;
   }
 
-  function parsePrimary(): ExprNode | null {
+  function parsePrimary(depth: number): ExprNode | null {
+    if (depth > MAX_PARSE_DEPTH) {
+      limitExceeded = true;
+      return null;
+    }
     const tok = peek();
     if (!tok) return null;
     if (tok.kind === "lparen") {
+      if (depth >= MAX_PARSE_DEPTH) {
+        limitExceeded = true;
+        return null;
+      }
       consume();
-      const inner = parseOr();
+      const inner = parseOr(depth + 1);
       if (!inner) return null;
       if (peek()?.kind === "rparen") {
         consume();
@@ -915,6 +967,11 @@ function parseSpdxExpression(raw: string): ExprNode | null {
         parts.push((consume() as { kind: "ident"; value: string }).value);
       }
       const id = parts.join(" ");
+      nodeCount += 1;
+      if (nodeCount > MAX_AST_NODES) {
+        limitExceeded = true;
+        return null;
+      }
       if (peek()?.kind === "with") {
         consume();
         const excParts: string[] = [];
@@ -930,11 +987,34 @@ function parseSpdxExpression(raw: string): ExprNode | null {
     return null;
   }
 
-  const ast = parseOr();
-  if (!ast || pos < tokens.length) {
-    return { type: "license", id: trimmed };
+  const ast = parseOr(0);
+  if (limitExceeded) {
+    return { ast: null, limitExceeded: true };
   }
-  return ast;
+  if (!ast || pos < tokens.length) {
+    return { ast: { type: "license", id: truncateDisplayId(trimmed) }, limitExceeded: false };
+  }
+  return { ast, limitExceeded: false };
+}
+
+function buildLimitExceededEval(): EvalNodeResult {
+  return {
+    chosenId: null,
+    detectedIds: [],
+    category: "unknown",
+    score: CATEGORY_SCORE.unknown,
+    commercialFriendly: false,
+    verdict: "Unparseable / Overly Complex SPDX Expression",
+    summary:
+      "The provided SPDX expression exceeded maximum safe nesting depth or token limits and could not be safely parsed.",
+    obligations: [
+      "Provide a concise standard SPDX expression or inspect the repository LICENSE file directly.",
+    ],
+    warnings: [
+      `SPDX expression exceeded safe parser limits (max depth ${MAX_PARSE_DEPTH}, max tokens ${MAX_SPDX_TOKENS}, max length ${MAX_SPDX_EXPR_LENGTH}).`,
+    ],
+    isCompound: false,
+  };
 }
 
 interface EvalNodeResult {
@@ -1071,13 +1151,16 @@ function evalSingleNode(id: string, exception?: string): EvalNodeResult {
   };
 }
 
-function evalAst(node: ExprNode): EvalNodeResult {
+function evalAst(node: ExprNode, depth = 0): EvalNodeResult {
+  if (depth > MAX_AST_NODES) {
+    return buildLimitExceededEval();
+  }
   if (node.type === "license") {
     return evalSingleNode(node.id, node.exception);
   }
 
-  const left = evalAst(node.left);
-  const right = evalAst(node.right);
+  const left = evalAst(node.left, depth + 1);
+  const right = evalAst(node.right, depth + 1);
   const detectedIds = dedupe([...left.detectedIds, ...right.detectedIds]);
 
   if (node.type === "or") {
@@ -1222,14 +1305,19 @@ function detectLicensesFromText(rawText: string): TextDetectionResult {
   const text = rawText.slice(0, 64 * 1024);
   const detected: string[] = [];
 
-  // 1. Check explicit SPDX-License-Identifier header
+  // 1. Check explicit SPDX-License-Identifier header (bounded single-line match to avoid backtracking)
   let spdxHeaderExpr: string | null = null;
-  const spdxHeaderMatch = text.match(
-    /SPDX-License-Identifier:\s*([A-Za-z0-9.+-]+(?:[ \t]+(?:OR|AND|WITH)[ \t]+[A-Za-z0-9.+-]+|\s*[()]\s*)*)/i
-  );
+  const spdxHeaderMatch = text.match(/SPDX-License-Identifier:[ \t]*([^\r\n]{1,256})/i);
   if (spdxHeaderMatch && spdxHeaderMatch[1]) {
-    const candidate = spdxHeaderMatch[1].trim().replace(/[.,;]+$/, "");
-    if (candidate && !isUnassertedSpdx(candidate)) {
+    const candidate = spdxHeaderMatch[1]
+      .replace(/\*\/.*$/, "")
+      .trim()
+      .replace(/[.,;]+$/, "");
+    if (
+      candidate &&
+      /^[A-Za-z0-9.+_() \t/-]+$/.test(candidate) &&
+      !isUnassertedSpdx(candidate)
+    ) {
       spdxHeaderExpr = candidate;
     }
   }
@@ -1443,7 +1531,7 @@ function buildResultFromTextOnly(
 
   // If an explicit SPDX-License-Identifier header exists and text contains no stricter hidden license, use it
   if (spdxHeaderExpr) {
-    const ast = parseSpdxExpression(spdxHeaderExpr);
+    const { ast } = parseSpdxExpression(spdxHeaderExpr);
     if (ast) {
       const evaluated = evalAst(ast);
       const headerCanonicals = new Set(
@@ -1668,9 +1756,17 @@ export function auditSpdxLicense(input: {
   }
 
   // Case 3: Asserted spdxId (with optional licenseText cross-check for traps!)
-  const ast = parseSpdxExpression(rawSpdx);
-  const spdxEval = ast ? evalAst(ast) : evalSingleNode(rawSpdx);
-  const normalizedSpdxId = spdxEval.isCompound ? rawSpdx : spdxEval.chosenId ?? rawSpdx;
+  const parsedSpdx = parseSpdxExpression(rawSpdx);
+  const spdxEval = parsedSpdx.limitExceeded
+    ? buildLimitExceededEval()
+    : parsedSpdx.ast
+      ? evalAst(parsedSpdx.ast)
+      : evalSingleNode(truncateDisplayId(rawSpdx));
+  const normalizedSpdxId = parsedSpdx.limitExceeded
+    ? null
+    : spdxEval.isCompound
+      ? truncateDisplayId(rawSpdx)
+      : spdxEval.chosenId ?? truncateDisplayId(rawSpdx);
 
   if (!hasText) {
     return {

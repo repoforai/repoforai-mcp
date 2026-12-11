@@ -560,3 +560,155 @@ test("Markdown formatters render clear health, comparison, and search reports wi
   assert.match(emptyCommercialMd, /Commercial-Friendly Only/);
   assert.match(emptyCommercialMd, /No commercial-friendly GitHub repositories matched/);
 });
+
+test("computeEngineeringHealth and formatters sanitize NaN, negative, Infinity, and empty-string telemetry", () => {
+  const fixedNow = new Date("2026-06-01T00:00:00Z");
+
+  const nanNegRepo = makeBaseTelemetry({
+    fullName: "acme/weird-metrics",
+    stars: Number.NaN,
+    forks: -50,
+    openIssues: Number.NaN,
+    releaseCount90d: Number.POSITIVE_INFINITY,
+    spdxId: "",
+    licenseName: "",
+    licenseText: null,
+    language: "   ",
+    latestReleaseTag: "  ",
+  });
+  const nanNegHealth = computeEngineeringHealth(nanNegRepo, fixedNow);
+  assert.ok(Number.isFinite(nanNegHealth.value));
+  assert.equal(nanNegHealth.components.forkAdoption.score, 1);
+
+  const singleMd = formatRepoHealthMarkdown(nanNegRepo, nanNegHealth);
+  assert.ok(!singleMd.includes("NaN"), `Unexpected NaN in markdown:\n${singleMd}`);
+  assert.ok(!singleMd.includes("Infinity"), `Unexpected Infinity in markdown:\n${singleMd}`);
+  assert.match(singleMd, /0 stars · 0 forks \(0\.0% fork\/star ratio\)/);
+  assert.match(singleMd, /0 forks \(0\.0% of stars\)/);
+  assert.match(singleMd, /- \*\*Detected SPDX:\*\* Unknown/);
+  assert.match(singleMd, /\| Unknown \(Unknown \/ Custom\) \|/);
+  assert.match(singleMd, /- \*\*Primary Language:\*\* Unspecified/);
+
+  const infRepo = makeBaseTelemetry({
+    fullName: "acme/infinity-metrics",
+    stars: Number.POSITIVE_INFINITY,
+    forks: Number.POSITIVE_INFINITY,
+    spdxId: "   ",
+    licenseText: null,
+  });
+  const infHealth = computeEngineeringHealth(infRepo, fixedNow);
+  assert.ok(Number.isFinite(infHealth.value));
+  assert.equal(infHealth.components.forkAdoption.score, 1);
+
+  const compareMd = formatRepoComparisonMarkdown(
+    { telemetry: nanNegRepo, health: nanNegHealth },
+    { telemetry: infRepo, health: infHealth }
+  );
+  assert.ok(!compareMd.includes("NaN"));
+  assert.match(compareMd, /\| SPDX License \| Unknown \| Unknown \|/);
+  assert.match(compareMd, /\| Forks \| 0 \(0\.0%\) \| 0 \(0\.0%\) \|/);
+
+  const searchMd = formatSearchResultsMarkdown(
+    "weird",
+    [{ telemetry: nanNegRepo, health: nanNegHealth }],
+    false
+  );
+  assert.ok(!searchMd.includes("NaN"));
+  assert.match(searchMd, /\| Unknown \(Unknown \/ Custom\) \|/);
+});
+
+test("fetchGitHubRepoTelemetry enforces timeout during slow body reads and cancels unread optional error bodies", async () => {
+  // 1. Slow 200 OK body read aborts at timeoutMs and cancels stream
+  let streamCancelled = false;
+  await assert.rejects(
+    () =>
+      fetchGitHubRepoTelemetry("acme/slow-body", {
+        timeoutMs: 100,
+        fetchImpl: async () => {
+          const hangingStream = new ReadableStream({
+            start() {
+              // Never enqueues or closes
+            },
+            cancel() {
+              streamCancelled = true;
+            },
+          });
+          return new Response(hangingStream, {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+      }),
+    /timed out after 100ms/i
+  );
+  assert.equal(streamCancelled, true, "Hanging 200 body stream should be cancelled on timeout");
+
+  // 2. Slow error body read (HTTP 500) also aborts cleanly at timeoutMs
+  let errStreamCancelled = false;
+  await assert.rejects(
+    () =>
+      fetchGitHubRepoTelemetry("acme/slow-error-body", {
+        timeoutMs: 100,
+        fetchImpl: async () => {
+          const hangingStream = new ReadableStream({
+            start() {},
+            cancel() {
+              errStreamCancelled = true;
+            },
+          });
+          return new Response(hangingStream, { status: 500 });
+        },
+      }),
+    /timed out after 100ms/i
+  );
+  assert.equal(errStreamCancelled, true, "Hanging 500 error body stream should be cancelled on timeout");
+
+  // 3. Optional /releases and /license 404 responses cancel their unread error bodies cleanly
+  let optionalCancelledCount = 0;
+  const telemetry = await fetchGitHubRepoTelemetry("acme/no-releases-no-license", {
+    timeoutMs: 2000,
+    fetchImpl: async (url) => {
+      const urlStr = String(url);
+      if (urlStr.endsWith("/repos/acme/no-releases-no-license")) {
+        return makeJsonResponse({
+          full_name: "acme/no-releases-no-license",
+          owner: { login: "acme" },
+          name: "no-releases-no-license",
+          html_url: "https://github.com/acme/no-releases-no-license",
+          description: "Minimal repo",
+          language: "Rust",
+          topics: [],
+          stargazers_count: 10,
+          forks_count: 2,
+          open_issues_count: 0,
+          archived: false,
+          disabled: false,
+          default_branch: "main",
+          created_at: "2026-01-01T00:00:00Z",
+          pushed_at: "2026-05-30T00:00:00Z",
+          updated_at: "2026-05-30T00:00:00Z",
+          license: null,
+        });
+      }
+      const unreadStream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"message":"Not Found"}'));
+        },
+        cancel() {
+          optionalCancelledCount += 1;
+        },
+      });
+      return new Response(unreadStream, {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+  });
+  assert.equal(telemetry.latestReleaseTag, null);
+  assert.equal(telemetry.licenseText, null);
+  assert.equal(
+    optionalCancelledCount,
+    2,
+    "Unread 404 response bodies for optional /releases and /license should be cancelled"
+  );
+});
