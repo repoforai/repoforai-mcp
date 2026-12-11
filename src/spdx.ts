@@ -1176,7 +1176,7 @@ interface TextDetectionResult {
 }
 
 const COMPONENT_SCOPING_RE =
-  /\b(?:studio(?:\s+ui)?|enterprise(?:\/|\s+(?:edition|folder|directory|module|features?))?|component[- ]scoped|subdirector(?:y|ies)|optional\s+components?|except\s+(?:as\s+noted(?:\s+(?:below|in))?|for\s+(?:the\s+)?(?:following|files|directories|modules|components|enterprise|studio|third[- ]party|models?|weights?))|separate\s+(?:commercial\s+)?license|dual[- ]licens(?:e|ed|ing)|under\s+the\s+following\s+licenses|core\s+(?:package|library|code)\s+is)\b/i;
+  /(?:(?<![.@])\bstudio(?:\s+(?:ui|edition|app|frontend|folder|directory)\b|\/)|\benterprise(?:\s+(?:edition|folder|directory|module|features?)\b|\/)|\b(?:component[- ]scoped|subdirector(?:y|ies)|optional\s+components?|except\s+(?:as\s+noted(?:\s+(?:below|in))?|for\s+(?:the\s+)?(?:following|files|directories|modules|components|enterprise|studio|third[- ]party|models?|weights?))|separate\s+(?:commercial\s+)?license(?!\s+agreement\s+you\s+may\s+have\s+executed)|dual[- ]licens(?:e|ed|ing)|under\s+the\s+following\s+licenses|core\s+(?:package|library|code)\s+is)\b)/i;
 
 const COMMERCIAL_RESTRICTION_PATTERNS: Array<{ re: RegExp; note: string }> = [
   {

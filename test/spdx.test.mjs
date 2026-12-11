@@ -162,7 +162,7 @@ test("auditSpdxLicense evaluates OR vs AND compound expressions and operator pre
 test("auditSpdxLicense detects licenses from raw LICENSE text without false dual-license hits", () => {
   const mitText = `MIT License
 
-Copyright (c) 2026 Example Contributors
+Copyright (c) 2026 Example Contributors <hello@example.studio>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -256,7 +256,7 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 
   const apacheText = auditSpdxLicense({
     licenseText:
-      "Apache License\nVersion 2.0, January 2004\nhttp://www.apache.org/licenses/LICENSE-2.0\nYou may add Your own copyright statement and may provide additional or different license terms and conditions for use; in no event shall any Contributor be liable for commercial damages.",
+      "Apache License\nVersion 2.0, January 2004\nhttp://www.apache.org/licenses/LICENSE-2.0\nSection 5: Nothing herein shall supersede or modify the terms of any separate license agreement you may have executed with Licensor regarding such Contributions. You may add Your own copyright statement and may provide additional or different license terms and conditions for use; in no event shall any Contributor be liable for commercial damages.",
   });
   assert.equal(apacheText.spdxId, "Apache-2.0");
   assert.equal(apacheText.category, "permissive");
