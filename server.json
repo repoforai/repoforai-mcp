@@ -2,30 +2,39 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.repoforai/mcp",
   "title": "RepoForAI",
-  "description": "Live open-source AI GitHub trends, health scores, SPDX license checks, and .md briefings.",
-  "version": "1.0.0",
-  "websiteUrl": "https://repoforai.com/developers",
-  "icons": [
-    {
-      "src": "https://repoforai.com/favicon-96.png",
-      "mimeType": "image/png",
-      "sizes": ["96x96"]
-    },
-    {
-      "src": "https://repoforai.com/apple-touch-icon.png",
-      "mimeType": "image/png",
-      "sizes": ["180x180"]
-    }
-  ],
+  "description": "Local-first stdio MCP server for SPDX license audits and deterministic GitHub health scoring.",
+  "version": "2.0.0",
+  "websiteUrl": "https://github.com/repoforai/repoforai-mcp",
   "repository": {
     "url": "https://github.com/repoforai/repoforai-mcp",
     "source": "github",
     "id": "1483256517"
   },
-  "remotes": [
+  "packages": [
     {
-      "type": "streamable-http",
-      "url": "https://repoforai.com/mcp"
+      "registryType": "npm",
+      "registryBaseUrl": "https://github.com",
+      "identifier": "github:repoforai/repoforai-mcp",
+      "version": "2.0.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "GITHUB_TOKEN",
+          "description": "Optional GitHub token to raise GitHub REST API rate limits from 60 to 5,000 requests/hour.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "REPOFORAI_TIMEOUT_MS",
+          "description": "Optional timeout in milliseconds for GitHub REST API requests (default: 15000).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "15000"
+        }
+      ]
     }
   ]
 }

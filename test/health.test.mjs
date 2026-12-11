@@ -1,0 +1,562 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  fetchGitHubRepoTelemetry,
+  parseRepoSlug,
+  searchGitHubRepos,
+} from "../dist/github.js";
+import {
+  computeEngineeringHealth,
+  formatRepoComparisonMarkdown,
+  formatRepoHealthMarkdown,
+  formatSearchResultsMarkdown,
+  HEALTH_SCORE_FORMULA_VERSION,
+  HEALTH_SCORE_SCOPE,
+} from "../dist/health.js";
+
+function makeJsonResponse(body, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      ...extraHeaders,
+    },
+  });
+}
+
+test("parseRepoSlug accepts canonical owner/repo slugs and github.com URLs", () => {
+  assert.deepEqual(parseRepoSlug("vllm-project/vllm"), {
+    owner: "vllm-project",
+    name: "vllm",
+  });
+  assert.deepEqual(parseRepoSlug("  ggml-org/llama.cpp  "), {
+    owner: "ggml-org",
+    name: "llama.cpp",
+  });
+  assert.deepEqual(parseRepoSlug("org_name/my-repo.git"), {
+    owner: "org_name",
+    name: "my-repo",
+  });
+  assert.deepEqual(parseRepoSlug("https://github.com/modelcontextprotocol/servers"), {
+    owner: "modelcontextprotocol",
+    name: "servers",
+  });
+  assert.deepEqual(parseRepoSlug("https://www.github.com/org-1/.github/"), {
+    owner: "org-1",
+    name: ".github",
+  });
+  assert.deepEqual(parseRepoSlug("github.com/openai/whisper.git"), {
+    owner: "openai",
+    name: "whisper",
+  });
+});
+
+test("parseRepoSlug strictly rejects path traversal, encoded delimiters, and SSRF hosts", () => {
+  const badInputs = [
+    "",
+    "   ",
+    "onlyowner",
+    "a/b/c",
+    "../etc/passwd",
+    "owner/../other",
+    "owner/..",
+    "owner/.",
+    "./repo",
+    "owner/%2e%2e",
+    "owner/repo%2fadmin",
+    "owner\\repo",
+    "owner/repo?foo=bar",
+    "owner/repo#readme",
+    "-badowner/repo",
+    "https://evil.com/owner/repo",
+    "https://github.com.evil.com/owner/repo",
+    "https://github.com@evil.com/owner/repo",
+    "https://user:pass@github.com/owner/repo",
+    "https://github.com:8443/owner/repo",
+    "ftp://github.com/owner/repo",
+    "https://github.com/owner/repo/issues/1",
+    "https://github.com/topics/machine-learning",
+  ];
+
+  for (const input of badInputs) {
+    assert.throws(
+      () => parseRepoSlug(input),
+      /Invalid/i,
+      `Expected parseRepoSlug(${JSON.stringify(input)}) to throw`
+    );
+  }
+});
+
+test("fetchGitHubRepoTelemetry fetches repo, releases, and decoded license with expected headers", async () => {
+  const requests = [];
+  const recentReleaseDate = new Date(Date.now() - 10 * 86_400_000).toISOString();
+  const secondRecentDate = new Date(Date.now() - 40 * 86_400_000).toISOString();
+  const oldReleaseDate = new Date(Date.now() - 150 * 86_400_000).toISOString();
+  const mitText = "MIT License\n\nPermission is hereby granted, free of charge, to any person obtaining a copy...";
+
+  const mockFetch = async (url, init) => {
+    const urlStr = String(url);
+    requests.push({ url: urlStr, headers: init?.headers ?? {} });
+
+    if (urlStr.endsWith("/repos/vllm-project/vllm")) {
+      return makeJsonResponse({
+        full_name: "vllm-project/vllm",
+        owner: { login: "vllm-project" },
+        name: "vllm",
+        html_url: "https://github.com/vllm-project/vllm",
+        description: "High-throughput LLM serving engine",
+        language: "Python",
+        topics: ["llm", "inference"],
+        stargazers_count: 45000,
+        forks_count: 7200,
+        open_issues_count: 910,
+        archived: false,
+        disabled: false,
+        default_branch: "main",
+        created_at: "2023-02-09T00:00:00Z",
+        pushed_at: recentReleaseDate,
+        updated_at: recentReleaseDate,
+        license: { spdx_id: "Apache-2.0", name: "Apache License 2.0" },
+      });
+    }
+
+    if (urlStr.endsWith("/repos/vllm-project/vllm/releases?per_page=10")) {
+      return makeJsonResponse([
+        { tag_name: "v0.9.0-draft", draft: true, prerelease: false, published_at: recentReleaseDate },
+        { tag_name: "v0.9.0-rc1", draft: false, prerelease: true, published_at: recentReleaseDate },
+        { tag_name: "v0.8.5", draft: false, prerelease: false, published_at: recentReleaseDate },
+        { tag_name: "v0.8.4", draft: false, prerelease: false, published_at: secondRecentDate },
+        { tag_name: "v0.7.0", draft: false, prerelease: false, published_at: oldReleaseDate },
+      ]);
+    }
+
+    if (urlStr.endsWith("/repos/vllm-project/vllm/license")) {
+      return makeJsonResponse({
+        encoding: "base64",
+        content: Buffer.from(mitText, "utf8").toString("base64"),
+        license: { spdx_id: "Apache-2.0", name: "Apache License 2.0" },
+      });
+    }
+
+    return makeJsonResponse({ message: "Not Found" }, 404);
+  };
+
+  const telemetry = await fetchGitHubRepoTelemetry("https://github.com/vllm-project/vllm", {
+    token: "ghp_test_token_123",
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(requests.length, 3);
+  for (const req of requests) {
+    assert.ok(req.url.startsWith("https://api.github.com/"));
+    assert.equal(req.headers.Accept, "application/vnd.github+json");
+    assert.equal(req.headers["X-GitHub-Api-Version"], "2022-11-28");
+    assert.equal(req.headers["User-Agent"], "repoforai-mcp/2.0.0");
+    assert.equal(req.headers.Authorization, "Bearer ghp_test_token_123");
+  }
+
+  assert.equal(telemetry.fullName, "vllm-project/vllm");
+  assert.equal(telemetry.stars, 45000);
+  assert.equal(telemetry.forks, 7200);
+  assert.equal(telemetry.spdxId, "Apache-2.0");
+  assert.equal(telemetry.latestReleaseTag, "v0.8.5");
+  assert.equal(telemetry.latestReleaseAt, recentReleaseDate);
+  // 3 non-draft releases within 90 days (v0.9.0-rc1, v0.8.5, v0.8.4)
+  assert.equal(telemetry.releaseCount90d, 3);
+  assert.equal(telemetry.licenseText, mitText);
+});
+
+test("fetchGitHubRepoTelemetry decodes NOASSERTION + BSL-1.1 license text and truncates >16KB safely", async () => {
+  const bslHeader =
+    "Business Source License 1.1\n\nLicensor: Example Corp\nLicensed Work: Example Engine\nAdditional Use Grant: Non-production use only.\nChange Date: 2029-01-01\nChange License: Apache License 2.0\n";
+  const paddedBsl = `${bslHeader}${"A".repeat(25_000)}`;
+  // Add line breaks like GitHub's base64 response
+  const chunkedBase64 = Buffer.from(paddedBsl, "utf8")
+    .toString("base64")
+    .replace(/.{60}/g, "$&\n");
+
+  const mockFetch = async (url) => {
+    const urlStr = String(url);
+    if (urlStr.endsWith("/repos/example-org/bsl-engine")) {
+      return makeJsonResponse({
+        full_name: "example-org/bsl-engine",
+        owner: { login: "example-org" },
+        name: "bsl-engine",
+        html_url: "https://github.com/example-org/bsl-engine",
+        description: "Source-available engine",
+        language: "Go",
+        topics: ["ai"],
+        stargazers_count: 5000,
+        forks_count: 600,
+        open_issues_count: 25,
+        archived: false,
+        disabled: false,
+        default_branch: "main",
+        created_at: "2024-01-01T00:00:00Z",
+        pushed_at: "2026-05-28T00:00:00Z",
+        updated_at: "2026-05-28T00:00:00Z",
+        license: { spdx_id: "NOASSERTION", name: "Other" },
+      });
+    }
+    if (urlStr.endsWith("/releases?per_page=10")) {
+      return makeJsonResponse([], 200);
+    }
+    if (urlStr.endsWith("/license")) {
+      return makeJsonResponse({
+        encoding: "base64",
+        content: chunkedBase64,
+        license: { spdx_id: "NOASSERTION", name: "Other" },
+      });
+    }
+    return makeJsonResponse({ message: "Not Found" }, 404);
+  };
+
+  const telemetry = await fetchGitHubRepoTelemetry("example-org/bsl-engine", {
+    token: "",
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(telemetry.spdxId, "NOASSERTION");
+  assert.ok(telemetry.licenseText?.includes("Business Source License 1.1"));
+  assert.ok(
+    Buffer.byteLength(telemetry.licenseText ?? "", "utf8") <= 16 * 1024,
+    "Decoded licenseText must be truncated to <= 16KB"
+  );
+
+  const health = computeEngineeringHealth(telemetry, new Date("2026-06-01T00:00:00Z"));
+  assert.equal(health.license.category, "source_available");
+  assert.equal(health.license.commercialFriendly, false);
+  assert.equal(health.components.commercialLicenseClarity.score, 6);
+});
+
+test("fetchGitHubRepoTelemetry returns actionable errors on 404, 403/429 rate limits, and omits Authorization when unauthenticated", async () => {
+  const prevToken = process.env.GITHUB_TOKEN;
+  const prevGhToken = process.env.GH_TOKEN;
+  delete process.env.GITHUB_TOKEN;
+  delete process.env.GH_TOKEN;
+
+  try {
+    let seenHeaders = {};
+    await assert.rejects(
+      () =>
+        fetchGitHubRepoTelemetry("missing-org/missing-repo", {
+          fetchImpl: async (_url, init) => {
+            seenHeaders = init?.headers ?? {};
+            return makeJsonResponse({ message: "Not Found" }, 404);
+          },
+        }),
+      (err) => {
+        assert.match(err.message, /404/);
+        assert.match(err.message, /missing-org\/missing-repo/);
+        return true;
+      }
+    );
+    assert.equal("Authorization" in seenHeaders, false, "Authorization header must be omitted without a token");
+
+    const resetSec = Math.floor(Date.parse("2026-06-01T12:00:00.000Z") / 1000);
+    await assert.rejects(
+      () =>
+        fetchGitHubRepoTelemetry("vllm-project/vllm", {
+          fetchImpl: async () =>
+            makeJsonResponse(
+              { message: "API rate limit exceeded for 203.0.113.10." },
+              403,
+              {
+                "x-ratelimit-remaining": "0",
+                "x-ratelimit-reset": String(resetSec),
+              }
+            ),
+        }),
+      (err) => {
+        assert.match(err.message, /rate limit/i);
+        assert.match(err.message, /GITHUB_TOKEN/);
+        assert.match(err.message, /5,000/);
+        assert.match(err.message, /2026-06-01T12:00:00\.000Z/);
+        return true;
+      }
+    );
+
+    await assert.rejects(
+      () =>
+        fetchGitHubRepoTelemetry("vllm-project/vllm", {
+          fetchImpl: async () =>
+            makeJsonResponse({ message: "You have exceeded a secondary rate limit." }, 429),
+        }),
+      (err) => {
+        assert.match(err.message, /HTTP 429/);
+        assert.match(err.message, /GITHUB_TOKEN/);
+        return true;
+      }
+    );
+  } finally {
+    if (prevToken !== undefined) process.env.GITHUB_TOKEN = prevToken;
+    if (prevGhToken !== undefined) process.env.GH_TOKEN = prevGhToken;
+  }
+});
+
+test("fetchGitHubRepoTelemetry tolerates missing releases/license endpoints and catches Apache-2.0 + AGPL component trap", async () => {
+  const dualLicenseText =
+    "Apache License\nVersion 2.0, January 2004\n\nNote: The Studio UI under studio/ is licensed separately under GNU Affero General Public License v3.0 (AGPL-3.0).";
+
+  const mockFetch = async (url) => {
+    const urlStr = String(url);
+    if (urlStr.endsWith("/repos/org/dual-trap")) {
+      return makeJsonResponse({
+        full_name: "org/dual-trap",
+        owner: { login: "org" },
+        name: "dual-trap",
+        html_url: "https://github.com/org/dual-trap",
+        description: "Repo with component-scoped AGPL UI",
+        language: "TypeScript",
+        topics: ["ai"],
+        stargazers_count: 1500,
+        forks_count: 200,
+        open_issues_count: 10,
+        archived: false,
+        disabled: false,
+        default_branch: "main",
+        created_at: "2025-01-01T00:00:00Z",
+        pushed_at: "2026-05-29T00:00:00Z",
+        updated_at: "2026-05-29T00:00:00Z",
+        license: { spdx_id: "Apache-2.0", name: "Apache License 2.0" },
+      });
+    }
+    if (urlStr.endsWith("/releases?per_page=10")) {
+      return makeJsonResponse({ message: "Not Found" }, 404);
+    }
+    if (urlStr.endsWith("/license")) {
+      return makeJsonResponse({
+        encoding: "base64",
+        content: Buffer.from(dualLicenseText, "utf8").toString("base64"),
+        license: { spdx_id: "Apache-2.0", name: "Apache License 2.0" },
+      });
+    }
+    return makeJsonResponse({ message: "Not Found" }, 404);
+  };
+
+  const telemetry = await fetchGitHubRepoTelemetry("org/dual-trap", {
+    token: "",
+    fetchImpl: mockFetch,
+  });
+  assert.equal(telemetry.latestReleaseTag, null);
+  assert.equal(telemetry.releaseCount90d, 0);
+
+  const health = computeEngineeringHealth(telemetry, new Date("2026-06-01T00:00:00Z"));
+  assert.equal(health.license.commercialFriendly, false);
+  assert.equal(health.license.dualOrComponentScoped, true);
+  assert.ok(health.components.commercialLicenseClarity.score < 20);
+  assert.ok(health.notes.some((n) => /component-scoped|AGPL/i.test(n)));
+});
+
+test("searchGitHubRepos builds sanitized query qualifiers and clamps limit to 1..20", async () => {
+  let capturedUrl = "";
+
+  const mockFetch = async (url) => {
+    capturedUrl = String(url);
+    return makeJsonResponse({
+      items: [
+        {
+          full_name: "acme/agent-sdk",
+          owner: { login: "acme" },
+          name: "agent-sdk",
+          html_url: "https://github.com/acme/agent-sdk",
+          description: "Local MCP agent SDK",
+          language: "TypeScript",
+          topics: ["mcp", "ai"],
+          stargazers_count: 3200,
+          forks_count: 420,
+          open_issues_count: 18,
+          archived: false,
+          disabled: false,
+          default_branch: "main",
+          created_at: "2025-01-01T00:00:00Z",
+          pushed_at: "2026-05-30T00:00:00Z",
+          updated_at: "2026-05-30T00:00:00Z",
+          license: { spdx_id: "MIT", name: "MIT License" },
+        },
+      ],
+    });
+  };
+
+  const results = await searchGitHubRepos(
+    {
+      query: "mcp agent",
+      language: "TypeScript",
+      minStars: 500,
+      pushedWithinDays: 90,
+      limit: 99,
+    },
+    { fetchImpl: mockFetch }
+  );
+
+  const parsed = new URL(capturedUrl);
+  assert.equal(parsed.pathname, "/search/repositories");
+  assert.equal(parsed.searchParams.get("per_page"), "20");
+  assert.equal(parsed.searchParams.get("sort"), "stars");
+  const q = parsed.searchParams.get("q") ?? "";
+  assert.match(q, /\bmcp agent\b/);
+  assert.match(q, /\barchived:false\b/);
+  assert.match(q, /\blanguage:TypeScript\b/);
+  assert.match(q, /\bstars:>=500\b/);
+  assert.match(q, /\bpushed:>=\d{4}-\d{2}-\d{2}\b/);
+
+  assert.equal(results.length, 1);
+  assert.equal(results[0].fullName, "acme/agent-sdk");
+  assert.equal(results[0].spdxId, "MIT");
+});
+
+function makeBaseTelemetry(overrides = {}) {
+  return {
+    fullName: "org/sample-ai",
+    owner: "org",
+    name: "sample-ai",
+    htmlUrl: "https://github.com/org/sample-ai",
+    description: "Deterministic test repository",
+    language: "TypeScript",
+    topics: ["ai", "mcp"],
+    stars: 20000,
+    forks: 3500,
+    openIssues: 42,
+    archived: false,
+    disabled: false,
+    defaultBranch: "main",
+    createdAt: "2024-01-01T00:00:00Z",
+    pushedAt: "2026-05-29T00:00:00Z",
+    updatedAt: "2026-05-29T00:00:00Z",
+    spdxId: "MIT",
+    licenseName: "MIT License",
+    licenseText: null,
+    latestReleaseTag: "v2.4.0",
+    latestReleaseAt: "2026-05-20T00:00:00Z",
+    releaseCount90d: 4,
+    ...overrides,
+  };
+}
+
+test("computeEngineeringHealth scores active permissive A+, AGPL, BSL-1.1, and stale/archived repos deterministically", () => {
+  const fixedNow = new Date("2026-06-01T00:00:00Z");
+
+  // 1. Active permissive A+ repo
+  const activeMit = makeBaseTelemetry();
+  const mitHealth = computeEngineeringHealth(activeMit, fixedNow);
+  const mitHealthRepeat = computeEngineeringHealth(activeMit, fixedNow);
+  assert.deepEqual(mitHealth, mitHealthRepeat, "Score computation must be deterministic");
+  assert.equal(mitHealth.formulaVersion, HEALTH_SCORE_FORMULA_VERSION);
+  assert.equal(mitHealth.components.maintenance.score, 35);
+  assert.equal(mitHealth.components.forkAdoption.score, 25);
+  assert.equal(mitHealth.components.releaseCadence.score, 20);
+  assert.equal(mitHealth.components.commercialLicenseClarity.score, 20);
+  assert.equal(mitHealth.value, 100);
+  assert.equal(mitHealth.grade, "A+");
+  assert.equal(mitHealth.license.commercialFriendly, true);
+
+  // 2. AGPL-3.0 repo (strong copyleft -> 11/20 license clarity)
+  const agplRepo = makeBaseTelemetry({
+    fullName: "org/agpl-engine",
+    spdxId: "AGPL-3.0",
+    licenseName: "GNU Affero General Public License v3.0",
+  });
+  const agplHealth = computeEngineeringHealth(agplRepo, fixedNow);
+  assert.equal(agplHealth.license.category, "copyleft");
+  assert.equal(agplHealth.license.commercialFriendly, false);
+  assert.equal(agplHealth.components.commercialLicenseClarity.score, 11);
+  assert.equal(agplHealth.value, 91);
+  assert.ok(agplHealth.notes.some((n) => /Commercial license caution/i.test(n)));
+
+  // 3. BSL-1.1 source-available repo hidden behind NOASSERTION
+  const bslRepo = makeBaseTelemetry({
+    fullName: "org/bsl-platform",
+    stars: 4000,
+    forks: 300,
+    spdxId: "NOASSERTION",
+    licenseName: "Other",
+    licenseText:
+      "Business Source License 1.1\nLicensed Work: BSL Platform\nAdditional Use Grant: Internal evaluation only.",
+  });
+  const bslHealth = computeEngineeringHealth(bslRepo, fixedNow);
+  assert.equal(bslHealth.license.category, "source_available");
+  assert.equal(bslHealth.license.commercialFriendly, false);
+  assert.equal(bslHealth.components.commercialLicenseClarity.score, 6);
+  assert.ok(bslHealth.value < mitHealth.value);
+
+  // 4. Stale & archived repo -> maintenance 0/35, low grade D, clear archived warning
+  const archivedRepo = makeBaseTelemetry({
+    fullName: "org/legacy-archived",
+    stars: 400,
+    forks: 15,
+    archived: true,
+    pushedAt: "2024-01-10T00:00:00Z",
+    latestReleaseTag: null,
+    latestReleaseAt: null,
+    releaseCount90d: 0,
+    spdxId: null,
+    licenseName: null,
+  });
+  const archivedHealth = computeEngineeringHealth(archivedRepo, fixedNow);
+  assert.equal(archivedHealth.components.maintenance.score, 0);
+  assert.equal(archivedHealth.components.releaseCadence.score, 6);
+  assert.equal(archivedHealth.components.commercialLicenseClarity.score, 6);
+  assert.equal(archivedHealth.grade, "D");
+  assert.ok(archivedHealth.notes.some((n) => /archived/i.test(n)));
+
+  // 5. Rolling-main active repo without GitHub Releases earns 11/20 release partial credit
+  const rollingRepo = makeBaseTelemetry({
+    latestReleaseTag: null,
+    latestReleaseAt: null,
+    releaseCount90d: 0,
+  });
+  const rollingHealth = computeEngineeringHealth(rollingRepo, fixedNow);
+  assert.equal(rollingHealth.components.releaseCadence.score, 11);
+});
+
+test("Markdown formatters render clear health, comparison, and search reports with scope disclaimer", () => {
+  const fixedNow = new Date("2026-06-01T00:00:00Z");
+  const repoA = makeBaseTelemetry({ fullName: "acme/fast-llm", spdxId: "Apache-2.0" });
+  const healthA = computeEngineeringHealth(repoA, fixedNow);
+
+  const repoB = makeBaseTelemetry({
+    fullName: "acme/legacy-agpl",
+    stars: 8000,
+    forks: 500,
+    archived: true,
+    pushedAt: "2024-03-01T00:00:00Z",
+    spdxId: "AGPL-3.0",
+    latestReleaseTag: "v1.0.0",
+    latestReleaseAt: "2024-03-01T00:00:00Z",
+    releaseCount90d: 0,
+  });
+  const healthB = computeEngineeringHealth(repoB, fixedNow);
+
+  const singleMd = formatRepoHealthMarkdown(repoA, healthA);
+  assert.match(singleMd, /acme\/fast-llm/);
+  assert.match(singleMd, /100\/100 \(A\+\)/);
+  assert.ok(singleMd.includes(HEALTH_SCORE_SCOPE));
+  assert.ok(!singleMd.includes("repoforai.com"), "Health report must not depend on or link repoforai.com");
+
+  const compareMd = formatRepoComparisonMarkdown(
+    { telemetry: repoA, health: healthA },
+    { telemetry: repoB, health: healthB }
+  );
+  assert.match(compareMd, /Repository Comparison: acme\/fast-llm vs acme\/legacy-agpl/);
+  assert.match(compareMd, /Higher Engineering Health/);
+  assert.match(compareMd, /Commercial Licensing/);
+  assert.match(compareMd, /Maintenance Risk/);
+  assert.ok(compareMd.includes(HEALTH_SCORE_SCOPE));
+
+  const searchMd = formatSearchResultsMarkdown(
+    "llm serving",
+    [
+      { telemetry: repoA, health: healthA },
+      { telemetry: repoB, health: healthB },
+    ],
+    false
+  );
+  assert.match(searchMd, /GitHub Repository Search: "llm serving"/);
+  assert.match(searchMd, /acme\/fast-llm/);
+  assert.match(searchMd, /acme\/legacy-agpl/);
+  assert.ok(searchMd.includes(HEALTH_SCORE_SCOPE));
+
+  const emptyCommercialMd = formatSearchResultsMarkdown("obscure-query", [], true);
+  assert.match(emptyCommercialMd, /Commercial-Friendly Only/);
+  assert.match(emptyCommercialMd, /No commercial-friendly GitHub repositories matched/);
+});

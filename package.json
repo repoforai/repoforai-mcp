@@ -1,7 +1,7 @@
 {
   "name": "repoforai-mcp",
-  "version": "1.0.0",
-  "description": "Zero-API-key MCP server for live open-source AI GitHub star velocity, 0-100 Engineering Health Scores, SPDX commercial license verdicts, repo comparisons, and .md architecture briefings.",
+  "version": "2.0.0",
+  "description": "Local-first, zero-backend MCP server for offline SPDX license & local dependency auditing plus deterministic 0-100 GitHub Engineering Health Scoring.",
   "type": "module",
   "main": "./dist/index.js",
   "bin": {
@@ -11,7 +11,8 @@
     "dist",
     "README.md",
     "LICENSE",
-    "server.json"
+    "server.json",
+    "glama.json"
   ],
   "scripts": {
     "build": "tsc && node -e \"import('node:fs').then(fs => fs.chmodSync('dist/index.js', 0o755))\"",
@@ -24,15 +25,19 @@
     "mcp",
     "model-context-protocol",
     "mcp-server",
-    "github",
-    "open-source",
-    "ai",
     "spdx",
+    "license-audit",
+    "dependency-scanner",
+    "github",
+    "engineering-health",
+    "open-source",
+    "local-first",
+    "ai",
     "repoforai"
   ],
   "author": "RepoForAI <support@repoforai.com>",
   "license": "MIT",
-  "homepage": "https://repoforai.com/developers",
+  "homepage": "https://github.com/repoforai/repoforai-mcp#readme",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/repoforai/repoforai-mcp.git"
