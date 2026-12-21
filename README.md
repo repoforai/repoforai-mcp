@@ -4,10 +4,21 @@
 
 **Standalone, local-first Model Context Protocol (`stdio`) server for offline SPDX license & local dependency auditing plus deterministic 0–100 GitHub Engineering Health Scoring.**
 
-`repoforai-mcp` v2.0.0 runs **100% locally from source** with zero hosted backend dependencies:
+`repoforai-mcp` v2.1.0 runs **100% locally from source** with zero hosted backend dependencies:
 - **Zero dependency on `repoforai.com`:** No remote proxy, no API keys required, and no telemetry.
 - **Offline License & Dependency Auditing (`openWorldHint: false`):** Pure TypeScript SPDX expression parser (`OR`/`AND`/`WITH`), raw `LICENSE` trap detector (BSL-1.1, SSPL, Elastic-2.0, Llama Community, CC-BY-NC, Fair Source, component-scoped AGPL traps behind `NOASSERTION`), and read-only local project scanner (`package.json` + `node_modules` / `package-lock.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`).
-- **Direct GitHub REST API Health Scoring (`openWorldHint: true`):** Fetches repository metadata, releases, and raw `LICENSE` files directly from official `https://api.github.com` and computes the deterministic 0–100 Engineering Health Score locally on your machine.
+- **Direct GitHub REST API Health Scoring (`openWorldHint: true`):** Fetches repository metadata, releases, and raw `LICENSE` files directly from official `https://api.github.com` and computes the deterministic 0–100 Engineering Health Score (`v1.1`) locally on your machine.
+
+### Local Audit (`repoforai-mcp`) vs. Hosted Remote Discovery (`repoforai.com/mcp`)
+
+These are **two separate MCP servers with different transports and toolsets**—do not treat `npx -y github:repoforai/repoforai-mcp` as a local mirror of the hosted `/mcp` catalog endpoint:
+
+| Server | Transport & Registry ID | Toolset & Network Scope |
+| :--- | :--- | :--- |
+| **This Repo (`repoforai-mcp` v2.1.0)** | Local `stdio` (`com.repoforai/local-mcp` in `server.json`) | Offline SPDX & local dependency scanning (`audit_spdx_license`, `scan_local_dependencies`) + direct `api.github.com` health scoring (`score_github_repo_health`, `compare_github_repos`, `search_github_ai_repos`). Never calls `repoforai.com`. |
+| **Hosted Remote MCP (`https://repoforai.com/mcp`)** | Remote Streamable HTTP (Official MCP Registry `com.repoforai/mcp`) | Hosted directory discovery tools (trending repos, catalog search, `.md` briefings, `/vs` comparisons, commercial alternatives). See [repoforai.com/developers](https://repoforai.com/developers). |
+
+Both servers share the same **Engineering Health Score `v1.1`** rubric (`A+ >= 92`).
 
 ---
 
@@ -114,20 +125,20 @@ All 5 tools are strictly read-only (`readOnlyHint: true`, `destructiveHint: fals
 
 ---
 
-## Deterministic Engineering Health Score v1.0 Methodology
+## Deterministic Engineering Health Score v1.1 Methodology
 
-Every score is computed locally with open, reproducible rules in [`src/health.ts`](./src/health.ts) and [`src/spdx.ts`](./src/spdx.ts):
+Every score is computed locally with open, reproducible rules in [`src/health.ts`](./src/health.ts) and [`src/spdx.ts`](./src/spdx.ts), aligned with [RepoForAI Methodology v1.1](https://repoforai.com/methodology):
 
 | Component | Weight | How It Is Computed |
 | :--- | ---: | :--- |
 | **Maintenance Freshness** | `0–35` | Days since last push (`<=14d`: 35, `<=30d`: 31, `<=60d`: 26, `<=90d`: 20, `<=180d`: 12, `<=365d`: 6, `>365d`: 2). Archived or disabled repos score `0/35`. |
 | **Fork Adoption** | `0–25` | Logarithmic fork scale (`0–16`) plus fork-to-star engagement bonus (`1–9`). |
 | **Release Cadence** | `0–20` | Published GitHub release recency (`<=45d`: 20, `<=120d`: 17, `<=240d`: 14, `>240d`: 11; release without timestamp: 13). With no published releases, active rolling-main pushes (`<=14d`, non-archived) earn `11` (baseline `6`); `>=3` releases in 90d are logged as an engineering note. |
-| **Commercial License Clarity** | `0–20` | Permissive OSI (`MIT`, `Apache-2.0`, `BSD`, `ISC`, `0BSD`, `Unlicense`, `CC0-1.0`): `20`; Weak Copyleft (`MPL-2.0`, `LGPL`, `EPL-2.0`): `15`; Strong / Network Copyleft (`GPL`, `AGPL`): `11`; Source-Available / Non-Commercial (`BSL-1.1`, `SSPL`, `Elastic-2.0`, `Llama`, `CC-BY-NC`, `FSL`) or Unknown: `6`. |
+| **Commercial License Clarity** | `0–20` | Permissive OSI (`MIT`, `Apache-2.0`, `BSD`, `PostgreSQL`, `ISC`, `0BSD`, `Unlicense`, `CC0-1.0`, `Zlib`): `20`; Weak Copyleft (`MPL-2.0`, `LGPL`, `EPL-2.0`): `15`; Strong / Network Copyleft (`GPL`, `AGPL`): `11`; Source-Available / Non-Commercial (`BSL-1.1`, `SSPL`, `Elastic-2.0`, `Llama`, `CC-BY-NC`, `FSL`) or Unknown: `6`. |
 
-**Grade Cutoffs:** `A+` (`>= 88`) · `A` (`>= 76`) · `B` (`>= 60`) · `C` (`>= 45`) · `D` (`< 45`).
+**Grade Cutoffs (`v1.1`):** `A+` (`>= 92`) · `A` (`>= 76`) · `B+` (`>= 64`) · `B` (`>= 50`) · `C` (`< 50`). Strong copyleft projects cap at `91/100` (`A`) and do not receive `A+`. *(Legacy `repoforai-mcp` `v2.0.0` used rubric `v1.0` with `A+ >= 88`.)*
 
-> **Scope Disclaimer:** Engineering Health Score v1.0 is a deterministic activity, fork-adoption, release-cadence, and commercial-license-permissiveness signal — **not** a code-security audit or legal advice.
+> **Scope Disclaimer:** Engineering Health Score v1.1 is a deterministic activity, fork-adoption, release-cadence, and commercial-license-permissiveness signal — **not** a code-security audit or legal advice.
 
 ---
 
@@ -180,7 +191,7 @@ Every score is computed locally with open, reproducible rules in [`src/health.ts
 
 ## Related Project & Maintainer
 
-Maintained as a standalone MIT open-source tool alongside [RepoForAI](https://repoforai.com), sharing the same published deterministic Engineering Health Score v1.0 specification. **No RepoForAI account, API key, or hosted backend is required to use this MCP server.**
+Maintained as a standalone MIT open-source tool alongside [RepoForAI](https://repoforai.com), sharing the same published deterministic Engineering Health Score v1.1 specification. **No RepoForAI account, API key, or hosted backend is required to use this MCP server.**
 
 - Bug reports & pull requests: [github.com/repoforai/repoforai-mcp/issues](https://github.com/repoforai/repoforai-mcp/issues)
 - Contact: `support@repoforai.com`

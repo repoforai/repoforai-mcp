@@ -10,6 +10,7 @@ import {
   formatRepoComparisonMarkdown,
   formatRepoHealthMarkdown,
   formatSearchResultsMarkdown,
+  gradeFromScore,
   HEALTH_SCORE_FORMULA_VERSION,
   HEALTH_SCORE_SCOPE,
 } from "../dist/health.js";
@@ -151,7 +152,7 @@ test("fetchGitHubRepoTelemetry fetches repo, releases, and decoded license with 
     assert.ok(req.url.startsWith("https://api.github.com/"));
     assert.equal(req.headers.Accept, "application/vnd.github+json");
     assert.equal(req.headers["X-GitHub-Api-Version"], "2022-11-28");
-    assert.equal(req.headers["User-Agent"], "repoforai-mcp/2.0.0");
+    assert.equal(req.headers["User-Agent"], "repoforai-mcp/2.1.0");
     assert.equal(req.headers.Authorization, "Bearer ghp_test_token_123");
   }
 
@@ -461,6 +462,7 @@ test("computeEngineeringHealth scores active permissive A+, AGPL, BSL-1.1, and s
   assert.equal(agplHealth.license.commercialFriendly, false);
   assert.equal(agplHealth.components.commercialLicenseClarity.score, 11);
   assert.equal(agplHealth.value, 91);
+  assert.equal(agplHealth.grade, "A");
   assert.ok(agplHealth.notes.some((n) => /Commercial license caution/i.test(n)));
 
   // 3. BSL-1.1 source-available repo hidden behind NOASSERTION
@@ -479,7 +481,7 @@ test("computeEngineeringHealth scores active permissive A+, AGPL, BSL-1.1, and s
   assert.equal(bslHealth.components.commercialLicenseClarity.score, 6);
   assert.ok(bslHealth.value < mitHealth.value);
 
-  // 4. Stale & archived repo -> maintenance 0/35, low grade D, clear archived warning
+  // 4. Stale & archived repo -> maintenance 0/35, low grade C, clear archived warning
   const archivedRepo = makeBaseTelemetry({
     fullName: "org/legacy-archived",
     stars: 400,
@@ -496,7 +498,7 @@ test("computeEngineeringHealth scores active permissive A+, AGPL, BSL-1.1, and s
   assert.equal(archivedHealth.components.maintenance.score, 0);
   assert.equal(archivedHealth.components.releaseCadence.score, 6);
   assert.equal(archivedHealth.components.commercialLicenseClarity.score, 6);
-  assert.equal(archivedHealth.grade, "D");
+  assert.equal(archivedHealth.grade, "C");
   assert.ok(archivedHealth.notes.some((n) => /archived/i.test(n)));
 
   // 5. Rolling-main active repo without GitHub Releases earns 11/20 release partial credit
@@ -507,6 +509,54 @@ test("computeEngineeringHealth scores active permissive A+, AGPL, BSL-1.1, and s
   });
   const rollingHealth = computeEngineeringHealth(rollingRepo, fixedNow);
   assert.equal(rollingHealth.components.releaseCadence.score, 11);
+});
+
+test("Engineering Health v1.1 grade cutoffs match hosted RepoForAI at boundaries 88, 89, 91, 92 and lower tiers", () => {
+  assert.equal(HEALTH_SCORE_FORMULA_VERSION, "1.1");
+
+  // Direct boundary checks (Feedback #221: 88, 89, 91 must be A; 92+ is A+)
+  assert.equal(gradeFromScore(100), "A+");
+  assert.equal(gradeFromScore(92), "A+");
+  assert.equal(gradeFromScore(91), "A");
+  assert.equal(gradeFromScore(89), "A");
+  assert.equal(gradeFromScore(88), "A");
+  assert.equal(gradeFromScore(76), "A");
+  assert.equal(gradeFromScore(75), "B+");
+  assert.equal(gradeFromScore(64), "B+");
+  assert.equal(gradeFromScore(63), "B");
+  assert.equal(gradeFromScore(50), "B");
+  assert.equal(gradeFromScore(49), "C");
+  assert.equal(gradeFromScore(0), "C");
+
+  // End-to-end fixed-input telemetry hitting exact scores 89 (GPL-3.0) and 91 (AGPL-3.0) -> A, vs 92+ -> A+
+  const fixedNow = new Date("2026-06-01T00:00:00Z");
+  const gplScore89 = computeEngineeringHealth(
+    makeBaseTelemetry({
+      fullName: "Comfy-Org/ComfyUI",
+      stars: 100000,
+      forks: 11000, // forkScale=16 + ratioBonus(0.11>=0.08)=7 => 23; 35+23+20+11 = 89
+      spdxId: "GPL-3.0",
+      licenseName: "GNU General Public License v3.0",
+    }),
+    fixedNow
+  );
+  assert.equal(gplScore89.formulaVersion, "1.1");
+  assert.equal(gplScore89.value, 89);
+  assert.equal(gplScore89.grade, "A");
+
+  const permissiveScore92 = computeEngineeringHealth(
+    makeBaseTelemetry({
+      fullName: "acme/permissive-92",
+      stars: 10000,
+      // pushed 3d ago (35) + forks=500 (log10(501)*4.5=12 + ratio 0.05>=0.04 -> 5 => 17) + release 12d ago (20) + MIT (20) = 92
+      forks: 500,
+      spdxId: "MIT",
+      licenseName: "MIT License",
+    }),
+    fixedNow
+  );
+  assert.equal(permissiveScore92.value, 92);
+  assert.equal(permissiveScore92.grade, "A+");
 });
 
 test("Markdown formatters render clear health, comparison, and search reports with scope disclaimer", () => {

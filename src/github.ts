@@ -1,7 +1,7 @@
 const DEFAULT_GITHUB_API_BASE = "https://api.github.com";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_LICENSE_TEXT_BYTES = 16 * 1024;
-const USER_AGENT = "repoforai-mcp/2.0.0";
+const USER_AGENT = "repoforai-mcp/2.1.0";
 const GITHUB_API_VERSION = "2022-11-28";
 
 const RESERVED_GITHUB_OWNERS = new Set([

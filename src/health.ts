@@ -1,12 +1,12 @@
 import type { GitHubRepoTelemetry } from "./github.js";
 import { auditSpdxLicense, type LicenseAuditResult } from "./spdx.js";
 
-export const HEALTH_SCORE_FORMULA_VERSION = "1.0";
+export const HEALTH_SCORE_FORMULA_VERSION = "1.1";
 
 export const HEALTH_SCORE_SCOPE =
   "Deterministic activity, fork-adoption, release-cadence, and commercial-license-permissiveness signal; not a code-security audit.";
 
-export type HealthGrade = "A+" | "A" | "B" | "C" | "D";
+export type HealthGrade = "A+" | "A" | "B+" | "B" | "C";
 
 export interface HealthScoreResult {
   value: number;
@@ -29,12 +29,12 @@ function resolveNowMs(now?: Date): number {
   return Date.now();
 }
 
-function gradeFromScore(score: number): HealthGrade {
-  if (score >= 88) return "A+";
+export function gradeFromScore(score: number): HealthGrade {
+  if (score >= 92) return "A+";
   if (score >= 76) return "A";
-  if (score >= 60) return "B";
-  if (score >= 45) return "C";
-  return "D";
+  if (score >= 64) return "B+";
+  if (score >= 50) return "B";
+  return "C";
 }
 
 function escapeTableCell(value: string): string {
@@ -97,7 +97,7 @@ function formatRepoStatus(telemetry: GitHubRepoTelemetry): string {
 }
 
 /**
- * Deterministic 0-100 Engineering Health Score (v1.0):
+ * Deterministic 0-100 Engineering Health Score (v1.1):
  * - Maintenance Freshness: 0-35 (0 if archived/disabled)
  * - Fork Adoption: 0-25
  * - Release Cadence: 0-20
@@ -348,7 +348,7 @@ export function formatRepoHealthMarkdown(
 }
 
 /**
- * Formats a side-by-side comparison of two repositories scored with Engineering Health v1.0.
+ * Formats a side-by-side comparison of two repositories scored with Engineering Health v1.1.
  */
 export function formatRepoComparisonMarkdown(
   a: { telemetry: GitHubRepoTelemetry; health: HealthScoreResult },
