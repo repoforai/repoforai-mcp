@@ -5,6 +5,12 @@ export type LicenseCategory =
   | "source_available"
   | "unknown";
 
+export interface ReferencedLicenseInput {
+  path: string;
+  text?: string | null;
+  status?: "fetched" | "not_found" | "error";
+}
+
 export interface LicenseAuditResult {
   spdxId: string | null;
   detectedIds: string[];
@@ -1286,7 +1292,85 @@ const COMMERCIAL_RESTRICTION_PATTERNS: Array<{ re: RegExp; note: string }> = [
     re: /\bmay\s+not\s+(?:remove|alter|modify|obscure)\s+[^.\n]{0,60}\b(?:logo|branding|powered\s+by)\b/i,
     note: "License text adds branding/logo preservation restrictions beyond standard OSI permissive licenses.",
   },
+  {
+    re: /\b(?:valid|active)\s+(?:[A-Za-z0-9_-]+\s+){0,3}(?:enterprise|commercial|paid)\s+license\b|\b(?:enterprise|commercial)\s+license\s+(?:agreement|key)\b|\bactive\s+paid\s+subscription\b/i,
+    note: "License text requires a valid enterprise, commercial, or paid license/subscription.",
+  },
+  {
+    re: /\bforbidden\s+to\s+copy,\s*merge,\s*publish,\s*distribute,\s*sublicense\b|\bmay\s+only\s+be\s+used[^.\n]{0,120}\b(?:enterprise\s+license|applicable\s+agreement)\b/i,
+    note: "License text restricts use or redistribution to parties covered by a separate enterprise agreement.",
+  },
 ];
+
+const REFERENCED_SUBDIR_LICENSE_RE =
+  /(?:^|[\s"'`(])(\.?\/?(?:[A-Za-z0-9_.-]+\/){1,5}(?:LICENSE|LICENCE|COPYING)(?:[._-][A-Za-z0-9._-]+)?)(?=$|[\s"'`),.;:])/gi;
+
+const REFERENCED_ROOT_SECONDARY_LICENSE_RE =
+  /(?:^|[\s"'`(])(\.?\/?(?:LICENSE|LICENCE)[_-](?:EE|ENTERPRISE|COMMERCIAL|PRO|CLOUD|SAAS)(?:\.[A-Za-z0-9]+)?)(?=$|[\s"'`),.;:])/gi;
+
+const REFERENCED_SCOPE_CONTEXT_RE =
+  /\b(?:licensed?\s+under|governed\s+by|defined\s+in|found\s+in|see\b|subject\s+to|resides?\s+under|portions?\b|director(?:y|ies)|subdirector(?:y|ies)|enterprise|ee\/|studio\/|separate\s+license)\b/i;
+
+const GENERIC_ROOT_LICENSE_FILES = new Set([
+  "license",
+  "license.md",
+  "license.txt",
+  "licence",
+  "licence.md",
+  "licence.txt",
+  "copying",
+  "copying.md",
+  "copying.txt",
+]);
+
+function normalizeReferencedLicensePath(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^(?:\.\/|\/)+/, "");
+  if (!cleaned || cleaned.length > 120) return null;
+  if (cleaned.includes("://") || cleaned.includes("?") || cleaned.includes("#")) return null;
+  if (/[\x00-\x1f\x7f\\\s]/.test(cleaned)) return null;
+  const segments = cleaned.split("/");
+  if (segments.length > 5) return null;
+  if (segments.some((s) => !s || s === "." || s === "..")) return null;
+  if (segments.length === 1 && GENERIC_ROOT_LICENSE_FILES.has(cleaned.toLowerCase())) return null;
+  return cleaned;
+}
+
+/**
+ * Extracts explicit in-repo secondary license file references from root LICENSE text
+ * (e.g. `ee/LICENSE`, `packages/ee/LICENSE`, `studio/LICENSE.AGPL-3.0`, `LICENSE-EE`).
+ * Never matches generic third-party prose without an explicit repo-relative path and caps at 3.
+ */
+export function extractReferencedLicensePaths(rawText: string): string[] {
+  if (!rawText || typeof rawText !== "string") return [];
+  const text = rawText.slice(0, 64 * 1024);
+  const found: string[] = [];
+  const seen = new Set<string>();
+
+  const scanRegex = (re: RegExp) => {
+    re.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(text)) !== null && found.length < 3) {
+      const candidateRaw = match[1];
+      if (!candidateRaw) continue;
+      const start = Math.max(0, match.index - 160);
+      const end = Math.min(text.length, match.index + match[0].length + 160);
+      const context = text.slice(start, end);
+      const normalized = normalizeReferencedLicensePath(candidateRaw);
+      if (!normalized) continue;
+      const lower = normalized.toLowerCase();
+      if (seen.has(lower)) continue;
+      if (!REFERENCED_SCOPE_CONTEXT_RE.test(context)) continue;
+      seen.add(lower);
+      found.push(normalized);
+    }
+  };
+
+  scanRegex(REFERENCED_SUBDIR_LICENSE_RE);
+  if (found.length < 3) {
+    scanRegex(REFERENCED_ROOT_SECONDARY_LICENSE_RE);
+  }
+  return found;
+}
 
 function stripDelayedConversionClauses(text: string): string {
   // BSL-1.1 / FSL / Fair Source files reference their future post-conversion license
@@ -1705,6 +1789,162 @@ function buildResultFromTextOnly(
   };
 }
 
+function applyReferencedLicenseScope(
+  baseResult: LicenseAuditResult,
+  rawText: string,
+  referencedLicenses?: ReferencedLicenseInput[]
+): LicenseAuditResult {
+  const extractedPaths = extractReferencedLicensePaths(rawText);
+  const inputByLower = new Map<string, ReferencedLicenseInput>();
+  const allPaths: string[] = [];
+  const seenLower = new Set<string>();
+
+  const addPath = (p: string) => {
+    const normalized = normalizeReferencedLicensePath(p);
+    if (!normalized) return;
+    const lower = normalized.toLowerCase();
+    if (seenLower.has(lower)) return;
+    seenLower.add(lower);
+    allPaths.push(normalized);
+  };
+
+  for (const p of extractedPaths) {
+    addPath(p);
+  }
+  if (Array.isArray(referencedLicenses)) {
+    for (const ref of referencedLicenses) {
+      if (!ref || typeof ref.path !== "string") continue;
+      const normalized = normalizeReferencedLicensePath(ref.path);
+      if (!normalized) continue;
+      const lower = normalized.toLowerCase();
+      inputByLower.set(lower, { ...ref, path: normalized });
+      addPath(normalized);
+    }
+  }
+
+  if (allPaths.length === 0) return baseResult;
+  // Only adjust results that otherwise appear permissive (or single-license permissive core).
+  if (baseResult.category !== "permissive") return baseResult;
+
+  const baseId = baseResult.spdxId?.trim() || baseResult.detectedIds[0] || "Permissive";
+  const restrictedRefs: Array<{ path: string; res: LicenseAuditResult }> = [];
+  const copyleftRefs: Array<{ path: string; res: LicenseAuditResult; isStrong: boolean }> = [];
+  const permissiveRefs: Array<{ path: string; res: LicenseAuditResult }> = [];
+  const unresolvedPaths: string[] = [];
+
+  for (const refPath of allPaths) {
+    const refInput = inputByLower.get(refPath.toLowerCase());
+    const refText = typeof refInput?.text === "string" ? refInput.text.trim() : "";
+    const isFetched = Boolean(refText) && (refInput?.status === undefined || refInput.status === "fetched");
+    if (!isFetched) {
+      unresolvedPaths.push(refPath);
+      continue;
+    }
+
+    const refDetection = detectLicensesFromText(refText);
+    const refResult = buildResultFromTextOnly(refDetection, null);
+    if (refResult.category === "permissive" && refResult.commercialFriendly && !refDetection.hasCommercialRestrictionClause) {
+      permissiveRefs.push({ path: refPath, res: refResult });
+    } else if (refResult.category === "copyleft") {
+      copyleftRefs.push({ path: refPath, res: refResult, isStrong: true });
+    } else if (refResult.category === "weak_copyleft") {
+      copyleftRefs.push({ path: refPath, res: refResult, isStrong: false });
+    } else {
+      restrictedRefs.push({ path: refPath, res: refResult });
+    }
+  }
+
+  if (restrictedRefs.length > 0 || copyleftRefs.length > 0) {
+    const hasStrongCopyleft = copyleftRefs.some((c) => c.isStrong);
+    const hasRestricted = restrictedRefs.length > 0;
+    const score = hasRestricted || hasStrongCopyleft ? 11 : 15;
+    const category: LicenseCategory = hasStrongCopyleft
+      ? "copyleft"
+      : hasRestricted
+        ? "source_available"
+        : "weak_copyleft";
+    const affectedPaths = [
+      ...restrictedRefs.map((r) => r.path),
+      ...copyleftRefs.map((c) => c.path),
+    ];
+    const refNotes = [
+      ...restrictedRefs.map(
+        (r) =>
+          `Scoped license file "${r.path}" introduces restricted/commercial terms (${r.res.verdict}).`
+      ),
+      ...copyleftRefs.map(
+        (c) =>
+          `Scoped license file "${c.path}" applies ${c.isStrong ? "strong" : "weak"} copyleft (${c.res.spdxId ?? c.res.verdict}).`
+      ),
+      ...unresolvedPaths.map(
+        (p) => `Referenced in-repo license scope unresolved ("${p}"): file was not fetched.`
+      ),
+    ];
+    const refDetectedIds = dedupe([
+      ...baseResult.detectedIds,
+      ...restrictedRefs.flatMap((r) => r.res.detectedIds),
+      ...copyleftRefs.flatMap((c) => c.res.detectedIds),
+    ]);
+
+    return {
+      spdxId: `${baseId} (Core) + ${affectedPaths.join(", ")}`,
+      detectedIds: refDetectedIds,
+      category,
+      commercialFriendly: false,
+      score,
+      verdict: `Mixed / Component-Scoped (${baseId} Core + ${hasRestricted ? "Restricted" : hasStrongCopyleft ? "Copyleft" : "Weak Copyleft"} ${affectedPaths.join(", ")})`,
+      summary: `Root license grants ${baseId} for the core codebase, but explicitly scopes in-repo path(s) to separate license file(s) (${affectedPaths.join(", ")}) carrying non-permissive or commercial/copyleft obligations. Do not treat the entire repository as unconditionally ${baseId}.`,
+      obligations: dedupe([
+        ...baseResult.obligations,
+        `Inspect scoped license file(s) (${affectedPaths.join(", ")}) before using or redistributing those directories commercially.`,
+        ...restrictedRefs.flatMap((r) => r.res.obligations),
+        ...copyleftRefs.flatMap((c) => c.res.obligations),
+      ]),
+      warnings: dedupe([
+        ...refNotes,
+        ...restrictedRefs.flatMap((r) => r.res.warnings),
+        ...copyleftRefs.flatMap((c) => c.res.warnings),
+        ...baseResult.warnings,
+      ]),
+      dualOrComponentScoped: true,
+    };
+  }
+
+  if (unresolvedPaths.length > 0) {
+    return {
+      spdxId: `${baseId} (Scoped; ${unresolvedPaths.join(", ")} unresolved)`,
+      detectedIds: baseResult.detectedIds,
+      category: "unknown",
+      commercialFriendly: false,
+      score: 11,
+      verdict: `${baseId} (Scoped) · License Scope Unresolved (${unresolvedPaths.join(", ")})`,
+      summary: `Root license references separate in-repo license file(s) (${unresolvedPaths.join(", ")}) that could not be fetched or resolved. Core terms appear to be ${baseId}, but repository-wide commercial permissiveness cannot be confirmed.`,
+      obligations: dedupe([
+        ...baseResult.obligations,
+        `Inspect referenced license file(s) (${unresolvedPaths.join(", ")}) directly before commercial deployment.`,
+      ]),
+      warnings: dedupe([
+        `Referenced in-repo license scope unresolved (${unresolvedPaths.join(", ")}): root LICENSE scopes subdirectories to separate license file(s) that were not fetched; do not treat the entire repository as unconditionally ${baseId}.`,
+        ...baseResult.warnings,
+      ]),
+      dualOrComponentScoped: true,
+    };
+  }
+
+  // All referenced secondary files were fetched and verified permissive.
+  const hasDistinctPermissiveId = permissiveRefs.some(
+    (p) => p.res.spdxId && baseResult.spdxId && p.res.spdxId !== baseResult.spdxId
+  );
+  return {
+    ...baseResult,
+    obligations: dedupe([
+      ...baseResult.obligations,
+      `Verified referenced secondary license file(s) (${permissiveRefs.map((p) => p.path).join(", ")}) are also permissive.`,
+    ]),
+    dualOrComponentScoped: baseResult.dualOrComponentScoped || hasDistinctPermissiveId,
+  };
+}
+
 /**
  * Deterministic local SPDX license & LICENSE-text auditor (zero network calls).
  * Supports single SPDX IDs, compound expressions (`OR`, `AND`, `WITH`, parentheses),
@@ -1713,6 +1953,7 @@ function buildResultFromTextOnly(
 export function auditSpdxLicense(input: {
   spdxId?: string | null;
   licenseText?: string | null;
+  referencedLicenses?: ReferencedLicenseInput[];
 }): LicenseAuditResult {
   const rawSpdx = typeof input.spdxId === "string" ? input.spdxId.trim() : "";
   const rawText = typeof input.licenseText === "string" ? input.licenseText.trim() : "";
@@ -1752,7 +1993,11 @@ export function auditSpdxLicense(input: {
   // Case 2: Only license text (or spdxId is NOASSERTION / NONE / OTHER / SEE LICENSE IN ...)
   if (!hasAssertedSpdx && hasText) {
     const textDetection = detectLicensesFromText(rawText);
-    return buildResultFromTextOnly(textDetection, rawSpdx || null);
+    return applyReferencedLicenseScope(
+      buildResultFromTextOnly(textDetection, rawSpdx || null),
+      rawText,
+      input.referencedLicenses
+    );
   }
 
   // Case 3: Asserted spdxId (with optional licenseText cross-check for traps!)
@@ -1889,18 +2134,22 @@ export function auditSpdxLicense(input: {
 
   // No conflict found; return SPDX evaluation enriched with any additional text IDs if applicable
   const allDetected = dedupe([...spdxEval.detectedIds, ...textIds]);
-  return {
-    spdxId: normalizedSpdxId,
-    detectedIds: allDetected,
-    category: spdxEval.category,
-    commercialFriendly: spdxEval.commercialFriendly,
-    score: spdxEval.score,
-    verdict: spdxEval.verdict,
-    summary: spdxEval.summary,
-    obligations: spdxEval.obligations,
-    warnings: spdxEval.warnings,
-    dualOrComponentScoped: spdxEval.isCompound || allDetected.length > 1,
-  };
+  return applyReferencedLicenseScope(
+    {
+      spdxId: normalizedSpdxId,
+      detectedIds: allDetected,
+      category: spdxEval.category,
+      commercialFriendly: spdxEval.commercialFriendly,
+      score: spdxEval.score,
+      verdict: spdxEval.verdict,
+      summary: spdxEval.summary,
+      obligations: spdxEval.obligations,
+      warnings: spdxEval.warnings,
+      dualOrComponentScoped: spdxEval.isCompound || allDetected.length > 1,
+    },
+    rawText,
+    input.referencedLicenses
+  );
 }
 
 const CATEGORY_LABELS: Record<LicenseCategory, string> = {

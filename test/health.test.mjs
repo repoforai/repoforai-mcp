@@ -152,7 +152,7 @@ test("fetchGitHubRepoTelemetry fetches repo, releases, and decoded license with 
     assert.ok(req.url.startsWith("https://api.github.com/"));
     assert.equal(req.headers.Accept, "application/vnd.github+json");
     assert.equal(req.headers["X-GitHub-Api-Version"], "2022-11-28");
-    assert.equal(req.headers["User-Agent"], "repoforai-mcp/2.1.0");
+    assert.equal(req.headers["User-Agent"], "repoforai-mcp/2.2.0");
     assert.equal(req.headers.Authorization, "Bearer ghp_test_token_123");
   }
 
@@ -557,6 +557,128 @@ test("Engineering Health v1.1 grade cutoffs match hosted RepoForAI at boundaries
   );
   assert.equal(permissiveScore92.value, 92);
   assert.equal(permissiveScore92.grade, "A+");
+});
+
+test("fetchGitHubRepoTelemetry follows explicit in-repo referenced license paths (Langfuse #228) without extra calls for single-LICENSE repos", async () => {
+  const rootLangfuseLicense = [
+    "Copyright (c) 2023-2026 ClickHouse, Inc.",
+    "",
+    "Portions of this software are licensed as follows:",
+    "",
+    '- All content that resides under the "ee/", "web/src/ee/", "worker/src/ee/", and/or "packages/shared/src/server/ee/" directories of this repository, if these directories exist, is licensed under the license defined in "ee/LICENSE".',
+    "- All third party components incorporated into the Langfuse Software are licensed under the original license provided by the owner of the applicable component.",
+    '- Content outside of the above mentioned directories or restrictions above is available under the "MIT Expat" license as defined below.',
+    "",
+    "Permission is hereby granted, free of charge, to any person obtaining a copy",
+    'of this software and associated documentation files (the "Software"), to deal',
+    "in the Software without restriction, including without limitation the rights",
+    "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell",
+    "copies of the Software, and to permit persons to whom the Software is",
+    "furnished to do so, subject to the following conditions:",
+  ].join("\n");
+
+  const eeLicense = [
+    "Langfuse Enterprise license (the 'Enterprise License' or 'EE license')",
+    "This software may only be used if you have agreed to the applicable agreement",
+    "and otherwise have a valid Langfuse Enterprise License.",
+    "Subject to the foregoing, it is forbidden to copy, merge, publish, distribute, sublicense, and/or sell the Software.",
+  ].join("\n");
+
+  const makeMock = (eeStatus) => {
+    const urls = [];
+    const fetchImpl = async (url) => {
+      const urlStr = String(url);
+      urls.push(urlStr);
+      if (urlStr.endsWith("/repos/langfuse/langfuse")) {
+        return makeJsonResponse({
+          full_name: "langfuse/langfuse",
+          owner: { login: "langfuse" },
+          name: "langfuse",
+          html_url: "https://github.com/langfuse/langfuse",
+          description: "Open source AI engineering platform",
+          language: "TypeScript",
+          topics: ["observability"],
+          stargazers_count: 38806,
+          forks_count: 4498,
+          open_issues_count: 100,
+          archived: false,
+          disabled: false,
+          default_branch: "main",
+          created_at: "2023-01-01T00:00:00Z",
+          pushed_at: "2026-12-19T02:00:00Z",
+          updated_at: "2026-12-19T02:00:00Z",
+          license: { spdx_id: "NOASSERTION", name: "Other" },
+        });
+      }
+      if (urlStr.endsWith("/releases?per_page=10")) {
+        return makeJsonResponse([
+          {
+            tag_name: "v4.101.0",
+            draft: false,
+            prerelease: false,
+            published_at: "2026-12-20T02:00:00Z",
+          },
+        ]);
+      }
+      if (urlStr.endsWith("/repos/langfuse/langfuse/license")) {
+        return makeJsonResponse({
+          encoding: "base64",
+          content: Buffer.from(rootLangfuseLicense, "utf8").toString("base64"),
+          license: { spdx_id: "NOASSERTION", name: "Other" },
+        });
+      }
+      if (urlStr.endsWith("/repos/langfuse/langfuse/contents/ee/LICENSE")) {
+        if (eeStatus === 200) {
+          return makeJsonResponse({
+            encoding: "base64",
+            content: Buffer.from(eeLicense, "utf8").toString("base64"),
+          });
+        }
+        return makeJsonResponse({ message: "Not Found" }, eeStatus);
+      }
+      return makeJsonResponse({ message: "Not Found" }, 404);
+    };
+    return { urls, fetchImpl };
+  };
+
+  const fixedNow = new Date("2026-12-22T02:00:00Z");
+
+  // 1. Resolved root LICENSE + ee/LICENSE -> 11/20 license, 89/A total, commercialFriendly=false
+  const resolvedMock = makeMock(200);
+  const resolvedTel = await fetchGitHubRepoTelemetry("langfuse/langfuse", {
+    fetchImpl: resolvedMock.fetchImpl,
+  });
+  assert.ok(resolvedMock.urls.some((u) => u.endsWith("/contents/ee/LICENSE")));
+  const resolvedHealth = computeEngineeringHealth(resolvedTel, fixedNow);
+  assert.equal(resolvedHealth.components.commercialLicenseClarity.score, 11);
+  assert.equal(resolvedHealth.value, 89);
+  assert.equal(resolvedHealth.grade, "A");
+  assert.equal(resolvedHealth.license.commercialFriendly, false);
+  assert.equal(resolvedHealth.license.dualOrComponentScoped, true);
+  assert.ok(resolvedHealth.license.warnings.some((w) => w.includes("ee/LICENSE")));
+
+  // 2. Unresolved ee/LICENSE (404) -> scope unresolved warning, 11/20, not commercialFriendly
+  const unresolvedMock = makeMock(404);
+  const unresolvedTel = await fetchGitHubRepoTelemetry("langfuse/langfuse", {
+    fetchImpl: unresolvedMock.fetchImpl,
+  });
+  const unresolvedHealth = computeEngineeringHealth(unresolvedTel, fixedNow);
+  assert.equal(unresolvedHealth.license.commercialFriendly, false);
+  assert.equal(unresolvedHealth.license.dualOrComponentScoped, true);
+  assert.equal(unresolvedHealth.components.commercialLicenseClarity.score, 11);
+  assert.ok(unresolvedHealth.license.warnings.some((w) => /scope unresolved/i.test(w) && w.includes("ee/LICENSE")));
+
+  // 3. NOASSERTION with no text -> 6/20, commercialFriendly=false
+  const emptyNoAssertion = computeEngineeringHealth(
+    makeBaseTelemetry({
+      spdxId: "NOASSERTION",
+      licenseName: "Other",
+      licenseText: null,
+    }),
+    fixedNow
+  );
+  assert.equal(emptyNoAssertion.components.commercialLicenseClarity.score, 6);
+  assert.equal(emptyNoAssertion.license.commercialFriendly, false);
 });
 
 test("Markdown formatters render clear health, comparison, and search reports with scope disclaimer", () => {

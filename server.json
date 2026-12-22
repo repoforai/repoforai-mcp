@@ -3,7 +3,7 @@
   "name": "com.repoforai/local-mcp",
   "title": "RepoForAI Local Audit MCP",
   "description": "Local-first stdio MCP server for offline SPDX/dependency license audits and direct GitHub Engineering Health v1.1 scoring (distinct from hosted Remote Discovery MCP com.repoforai/mcp at https://repoforai.com/mcp).",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "websiteUrl": "https://github.com/repoforai/repoforai-mcp",
   "repository": {
     "url": "https://github.com/repoforai/repoforai-mcp",
@@ -15,7 +15,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://github.com",
       "identifier": "github:repoforai/repoforai-mcp",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

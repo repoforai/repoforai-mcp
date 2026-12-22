@@ -1,6 +1,6 @@
 {
   "name": "repoforai-mcp",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Local-first, zero-backend MCP server for offline SPDX license & local dependency auditing plus deterministic 0-100 GitHub Engineering Health Scoring.",
   "type": "module",
   "main": "./dist/index.js",

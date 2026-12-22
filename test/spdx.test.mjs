@@ -4,7 +4,11 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { auditSpdxLicense, formatLicenseAuditMarkdown } from "../dist/spdx.js";
+import {
+  auditSpdxLicense,
+  extractReferencedLicensePaths,
+  formatLicenseAuditMarkdown,
+} from "../dist/spdx.js";
 import { scanLocalProject, formatLocalScanMarkdown } from "../dist/scanner.js";
 
 test("auditSpdxLicense classifies permissive SPDX licenses with score 20", () => {
@@ -661,4 +665,58 @@ test("scanLocalProject rejects invalid paths and blocks symlink escapes and trav
     await fs.rm(tmpRoot, { recursive: true, force: true });
     await fs.rm(outsideSecret, { force: true });
   }
+});
+
+test("extractReferencedLicensePaths and auditSpdxLicense handle explicit secondary LICENSE references (#228)", () => {
+  const mitOnly =
+    "MIT License\n\nCopyright (c) 2026 Example\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software, to deal in the Software without restriction.";
+  assert.deepEqual(extractReferencedLicensePaths(mitOnly), []);
+  const pureMitAudit = auditSpdxLicense({ spdxId: "NOASSERTION", licenseText: mitOnly });
+  assert.equal(pureMitAudit.spdxId, "MIT");
+  assert.equal(pureMitAudit.commercialFriendly, true);
+  assert.equal(pureMitAudit.dualOrComponentScoped, false);
+  assert.equal(pureMitAudit.score, 20);
+  assert.equal(pureMitAudit.warnings.length, 0);
+
+  // Scoped ee/LICENSE without fetched text -> scope unresolved (never unconditional MIT 20/20)
+  const rootWithEe = `${mitOnly}\nAll content under the "ee/" directory is licensed under "ee/LICENSE".`;
+  assert.deepEqual(extractReferencedLicensePaths(rootWithEe), ["ee/LICENSE"]);
+  const unresolvedAudit = auditSpdxLicense({ spdxId: "NOASSERTION", licenseText: rootWithEe });
+  assert.equal(unresolvedAudit.commercialFriendly, false);
+  assert.equal(unresolvedAudit.dualOrComponentScoped, true);
+  assert.equal(unresolvedAudit.score, 11);
+  assert.ok(unresolvedAudit.warnings.some((w) => /scope unresolved/i.test(w) && w.includes("ee/LICENSE")));
+
+  // Scoped secondary LICENSE that is permissive -> NOT downgraded!
+  const rootWithPermissiveSub = `${mitOnly}\nPortions under "subpkg/" are licensed under "subpkg/LICENSE".`;
+  const apacheText =
+    "Apache License\nVersion 2.0, January 2004\nhttp://www.apache.org/licenses/LICENSE-2.0";
+  const permissiveSubAudit = auditSpdxLicense({
+    spdxId: "NOASSERTION",
+    licenseText: rootWithPermissiveSub,
+    referencedLicenses: [{ path: "subpkg/LICENSE", text: apacheText, status: "fetched" }],
+  });
+  assert.equal(permissiveSubAudit.category, "permissive");
+  assert.equal(permissiveSubAudit.commercialFriendly, true);
+  assert.equal(permissiveSubAudit.score, 20);
+
+  // Unsafe traversal paths or external URLs are rejected
+  assert.deepEqual(
+    extractReferencedLicensePaths(
+      'See "../secret/LICENSE" and "https://example.com/ee/LICENSE" for enterprise terms.'
+    ),
+    []
+  );
+  // Root self-filename without directory is not extracted as secondary
+  assert.deepEqual(extractReferencedLicensePaths('See "LICENSE" and "LICENSE.md" for details.'), []);
+  // Generic third-party prose without an explicit repo path is ignored
+  assert.deepEqual(
+    extractReferencedLicensePaths("Third-party components are licensed under their own respective licenses."),
+    []
+  );
+  // Secondary root enterprise file (e.g. LICENSE-EE) IS extracted
+  assert.deepEqual(
+    extractReferencedLicensePaths("Portions in ee/ directories are governed by LICENSE-EE."),
+    ["LICENSE-EE"]
+  );
 });

@@ -195,6 +195,7 @@ export function computeEngineeringHealth(
   const license = auditSpdxLicense({
     spdxId: telemetry.spdxId,
     licenseText: telemetry.licenseText,
+    referencedLicenses: telemetry.referencedLicenses,
   });
   const commercialLicenseClarity = Math.max(0, Math.min(20, Math.round(license.score)));
 

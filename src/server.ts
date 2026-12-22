@@ -14,7 +14,7 @@ import {
 import { formatLocalScanMarkdown, scanLocalProject } from "./scanner.js";
 import { auditSpdxLicense, formatLicenseAuditMarkdown } from "./spdx.js";
 
-export const SERVER_VERSION = "2.1.0";
+export const SERVER_VERSION = "2.2.0";
 
 export const TOOL_NAMES = [
   "audit_spdx_license",

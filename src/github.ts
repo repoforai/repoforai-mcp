@@ -1,7 +1,9 @@
+import { extractReferencedLicensePaths, type ReferencedLicenseInput } from "./spdx.js";
+
 const DEFAULT_GITHUB_API_BASE = "https://api.github.com";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_LICENSE_TEXT_BYTES = 16 * 1024;
-const USER_AGENT = "repoforai-mcp/2.1.0";
+const USER_AGENT = "repoforai-mcp/2.2.0";
 const GITHUB_API_VERSION = "2022-11-28";
 
 const RESERVED_GITHUB_OWNERS = new Set([
@@ -57,6 +59,7 @@ export interface GitHubRepoTelemetry {
   spdxId: string | null;
   licenseName: string | null;
   licenseText: string | null;
+  referencedLicenses?: ReferencedLicenseInput[];
   latestReleaseTag: string | null;
   latestReleaseAt: string | null;
   releaseCount90d: number;
@@ -696,6 +699,37 @@ export async function fetchGitHubRepoTelemetry(
     }
     if (!telemetry.licenseName) {
       telemetry.licenseName = normalizeSpdxId(licenseData.license?.name);
+    }
+
+    // Only follow explicit in-repo secondary license file references when declared in root LICENSE
+    // (standard single-LICENSE repos incur zero extra GitHub API calls).
+    const refPaths = telemetry.licenseText ? extractReferencedLicensePaths(telemetry.licenseText) : [];
+    if (refPaths.length > 0) {
+      const refResults = await Promise.all(
+        refPaths.slice(0, 3).map(async (relPath): Promise<ReferencedLicenseInput> => {
+          const encodedPath = relPath.split("/").map(encodeURIComponent).join("/");
+          const refFile = await fetchGitHubJson<GitHubLicenseFileApiResponse>(
+            `${baseUrl}/repos/${encodedOwner}/${encodedName}/contents/${encodedPath}`,
+            `referenced license "${relPath}" for "${slugLabel}"`,
+            {
+              headers,
+              timeoutMs,
+              fetchImpl,
+              hasToken: Boolean(token),
+              allowNotFoundOrError: true,
+            }
+          );
+          const decoded = refFile
+            ? decodeBase64LicenseText(refFile.content, refFile.encoding)
+            : null;
+          return {
+            path: relPath,
+            text: decoded,
+            status: decoded ? "fetched" : "not_found",
+          };
+        })
+      );
+      telemetry.referencedLicenses = refResults;
     }
   }
 

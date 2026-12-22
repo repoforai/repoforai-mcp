@@ -4,10 +4,10 @@
 
 **Standalone, local-first Model Context Protocol (`stdio`) server for offline SPDX license & local dependency auditing plus deterministic 0–100 GitHub Engineering Health Scoring.**
 
-`repoforai-mcp` v2.1.0 runs **100% locally from source** with zero hosted backend dependencies:
+`repoforai-mcp` v2.2.0 runs **100% locally from source** with zero hosted backend dependencies:
 - **Zero dependency on `repoforai.com`:** No remote proxy, no API keys required, and no telemetry.
-- **Offline License & Dependency Auditing (`openWorldHint: false`):** Pure TypeScript SPDX expression parser (`OR`/`AND`/`WITH`), raw `LICENSE` trap detector (BSL-1.1, SSPL, Elastic-2.0, Llama Community, CC-BY-NC, Fair Source, component-scoped AGPL traps behind `NOASSERTION`), and read-only local project scanner (`package.json` + `node_modules` / `package-lock.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`).
-- **Direct GitHub REST API Health Scoring (`openWorldHint: true`):** Fetches repository metadata, releases, and raw `LICENSE` files directly from official `https://api.github.com` and computes the deterministic 0–100 Engineering Health Score (`v1.1`) locally on your machine.
+- **Offline License & Dependency Auditing (`openWorldHint: false`):** Pure TypeScript SPDX expression parser (`OR`/`AND`/`WITH`), raw `LICENSE` trap detector (BSL-1.1, SSPL, Elastic-2.0, Llama Community, CC-BY-NC, Fair Source, component-scoped AGPL traps behind `NOASSERTION`, and explicit in-repo secondary license path checks such as `ee/LICENSE`), and read-only local project scanner (`package.json` + `node_modules` / `package-lock.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`).
+- **Direct GitHub REST API Health Scoring (`openWorldHint: true`):** Fetches repository metadata, releases, raw `LICENSE`, and any explicitly referenced in-repo secondary license files (e.g. `ee/LICENSE`, up to 3 paths) directly from official `https://api.github.com` and computes the deterministic 0–100 Engineering Health Score (`v1.1`) locally on your machine.
 
 ### Local Audit (`repoforai-mcp`) vs. Hosted Remote Discovery (`repoforai.com/mcp`)
 
@@ -15,10 +15,10 @@ These are **two separate MCP servers with different transports and toolsets**—
 
 | Server | Transport & Registry ID | Toolset & Network Scope |
 | :--- | :--- | :--- |
-| **This Repo (`repoforai-mcp` v2.1.0)** | Local `stdio` (`com.repoforai/local-mcp` in `server.json`) | Offline SPDX & local dependency scanning (`audit_spdx_license`, `scan_local_dependencies`) + direct `api.github.com` health scoring (`score_github_repo_health`, `compare_github_repos`, `search_github_ai_repos`). Never calls `repoforai.com`. |
+| **This Repo (`repoforai-mcp` v2.2.0)** | Local `stdio` (`com.repoforai/local-mcp` in `server.json`) | Offline SPDX & local dependency scanning (`audit_spdx_license`, `scan_local_dependencies`) + direct `api.github.com` health scoring (`score_github_repo_health`, `compare_github_repos`, `search_github_ai_repos`). Never calls `repoforai.com`. |
 | **Hosted Remote MCP (`https://repoforai.com/mcp`)** | Remote Streamable HTTP (Official MCP Registry `com.repoforai/mcp`) | Hosted directory discovery tools (trending repos, catalog search, `.md` briefings, `/vs` comparisons, commercial alternatives). See [repoforai.com/developers](https://repoforai.com/developers). |
 
-Both servers share the same **Engineering Health Score `v1.1`** rubric (`A+ >= 92`).
+Both servers share the same **Engineering Health Score `v1.1`** rubric (`A+ >= 92`). **License evidence inputs differ:** hosted `repoforai.com` combines GitHub telemetry with manually curated license overrides (covering multi-file `NOTICE`/`LICENSE-EE` splits and upstream relicenses), whereas standalone `repoforai-mcp` evaluates strictly from live GitHub API files (root `LICENSE` plus explicitly referenced in-repo license paths like `ee/LICENSE`).
 
 ---
 
