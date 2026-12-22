@@ -1,6 +1,6 @@
 # RepoForAI MCP Server (`repoforai-mcp`)
 
-[![RepoForAI MCP Server on AI Agents Listing](https://aiagentslisting.com/repoforai-mcp-server/badge.svg?claim=75e5a2a5316da40a6868c71ded6947d1)](https://aiagentslisting.com/mcp/repoforai-mcp-server)
+[![RepoForAI MCP Server on AI Agents Listing](https://aiagentslisting.com/repoforai-mcp-server/badge.svg?claim=75e5a2a5316da40a6868c71ded6947d1)](https://aiagentslisting.com/mcp/repoforai-mcp-server) [![repoforai/repoforai-mcp MCP server](https://glama.ai/mcp/servers/repoforai/repoforai-mcp/badges/score.svg)](https://glama.ai/mcp/servers/repoforai/repoforai-mcp)
 
 **Standalone, local-first Model Context Protocol (`stdio`) server for offline SPDX license & local dependency auditing plus deterministic 0–100 GitHub Engineering Health Scoring.**
 
@@ -186,6 +186,18 @@ Every score is computed locally with open, reproducible rules in [`src/health.ts
 - **100% Local Execution:** All SPDX parsing, local filesystem scanning, and Engineering Health scoring execute inside your local Node.js process (or container).
 - **Strictly Read-Only:** Never modifies files, writes to disk, or performs authenticated GitHub mutations.
 - **Path & SSRF Hardening:** `scan_local_dependencies` enforces `realpath`-based root containment to block symlink escapes and directory traversal, caps dependency reads (`<= 500`), and transparently labels dependencies without local license metadata as `unknown` (never fabricating licenses). GitHub tools strictly validate `owner/repo` slugs and communicate exclusively with `https://api.github.com`.
+
+---
+
+## Glama MCP Server
+
+`repoforai-mcp` is listed and scored on Glama (`A` license / `A` quality / `B` maintenance):
+
+[![repoforai/repoforai-mcp MCP server](https://glama.ai/mcp/servers/repoforai/repoforai-mcp/badge)](https://glama.ai/mcp/servers/repoforai/repoforai-mcp)
+
+Visit the [Glama listing](https://glama.ai/mcp/servers/repoforai/repoforai-mcp) to:
+- browse the 5 read-only tool definitions and check the server's quality score
+- test the server online using [MCP Inspector](https://glama.ai/mcp/inspector)
 
 ---
 
